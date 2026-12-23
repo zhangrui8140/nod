@@ -454,6 +454,7 @@ export function createModelService(options: {
   let starting: Promise<unknown> = Promise.resolve();
   const pendingControllers = new Set<AbortController>();
   let closed = false;
+  let protectedConnection: ((id: string) => Promise<boolean>) | undefined;
   const secrets = new Set<string>();
   const observers = new Set<(values: string[]) => void>();
   const attempts = new Map<
@@ -1772,6 +1773,10 @@ export function createModelService(options: {
       await settle(client, apply);
     },
     async remove(id: string) {
+      if (protectedConnection && (await protectedConnection(id)))
+        throw new ConnectionError(
+          'Sign out of the Assistant Platform to remove this gateway connection.',
+        );
       const capture = snapshotAnalytics(analytics);
       for (const [state, attempt] of attempts)
         if (attempt.connectionId === id) await cancel(state, 'connection_removed');
@@ -1926,6 +1931,63 @@ export function createModelService(options: {
         ...requestAccess(row),
         needsReconnect: (credential) => needsReconnect(row.id, { models: row.models, credential }),
       };
+    },
+    setProtectedConnectionCheck(check: (id: string) => Promise<boolean>) {
+      protectedConnection = check;
+    },
+    async upsertPlatformGateway(input: {
+      id?: string;
+      url: string;
+      token: string;
+      modelIds: string[];
+      coordinatorModelId: string;
+      selectCoordinatorIfUnset?: boolean;
+    }) {
+      await checkStorage();
+      const url = endpointAddress(input.url);
+      if (!url) throw new ConnectionError('Invalid platform gateway URL.');
+      const value: ModelCredential = { type: 'endpoint', url, key: input.token };
+      remember(value);
+      const uniqueIds = [...new Set([input.coordinatorModelId, ...input.modelIds])];
+      const definitions: ModelDefinition[] = uniqueIds.map((modelId) => ({
+        choice: {
+          id: modelId,
+          name:
+            modelId === input.coordinatorModelId
+              ? 'Nod Platform Coordinator'
+              : `Platform Assistant (${modelId.slice('assistant:'.length, 'assistant:'.length + 8)})`,
+          efforts: ['off', 'medium'],
+          images: false,
+          contextWindow: 128_000,
+          ownerPricing: 'free',
+        },
+        spec: {
+          id: modelId,
+          name: modelId,
+          api: 'openai-completions',
+          provider: 'compatible',
+          baseUrl: url,
+          reasoning: false,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 8192,
+        },
+      }));
+      const connectionId = await save('compatible', 'api_key', value, definitions, input.id, {
+        managed: false,
+      });
+      if (input.selectCoordinatorIfUnset) {
+        const current = await store.read();
+        if (!current.selection) {
+          await service.select({
+            connectionId,
+            modelId: input.coordinatorModelId,
+            effort: 'off',
+          });
+        }
+      }
+      return { connectionId };
     },
     start,
     cancel,

@@ -384,7 +384,7 @@ export interface ThreadDependencies {
   localFiles?: boolean;
   computerUse?: boolean;
   chromeBrowser?: boolean;
-  mcpServers?: () => Promise<NonNullable<RuntimeContext['mcpServers']>>;
+  mcpServers?: (botId?: string | null) => Promise<NonNullable<RuntimeContext['mcpServers']>>;
   memoryContext?: () => Promise<RuntimeContext['memory']>;
   recall?: (
     text: string,
@@ -1041,16 +1041,24 @@ export async function submitUserMessage(
       throw httpError('This conversation has been reset. Reload it before continuing.');
     const botId = options.botId ?? null;
     const session = botId ?? thread.id;
-    if (
-      botId &&
-      !(
-        await client.query(
-          'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR SHARE',
+    if (botId) {
+      const botRow = (
+        await client.query<{
+          platform_subscription_id: string | null;
+          subscription_status: string | null;
+        }>(
+          'SELECT platform_subscription_id,subscription_status FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR SHARE',
           [botId, ownerId],
         )
-      ).rowCount
-    )
-      throw httpError('This bot was removed.', 404);
+      ).rows[0];
+      if (!botRow) throw httpError('This bot was removed.', 404);
+      if (botRow.platform_subscription_id && botRow.subscription_status !== 'active') {
+        throw httpError(
+          'This subscribed assistant is inactive or expired. Past conversations remain available to read.',
+          403,
+        );
+      }
+    }
     if (options.clientMessageId) {
       const previous = (
         await client.query(
@@ -2429,7 +2437,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
     turn.background
       ? dependencies.connectedApps?.()
       : dependencies.connectedApps?.().catch(() => undefined),
-    dependencies.mcpServers?.().catch(() => undefined),
+    dependencies.mcpServers?.(turn.bot_id ?? null).catch(() => undefined),
     dependencies.stoppedOutcomes?.(turn.id),
     turn.session_id === threadId
       ? pool.query<{ at: Date | null }>(

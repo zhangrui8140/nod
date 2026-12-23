@@ -42,6 +42,7 @@ import { desktopSettingsAvailable } from '../lib/desktop';
 const DesktopUpdateButton = lazy(() =>
   import('./desktop-update-button').then((module) => ({ default: module.DesktopUpdateButton })),
 );
+const PlatformAccountDialog = lazy(() => import('./platform-account-dialog'));
 
 const EditBotDialog = lazy(() =>
   import('./bot-settings').then((m) => ({ default: m.EditBotDialog })),
@@ -308,6 +309,7 @@ export function BotNav({
   const [menu, setMenu] = useState<{ bot: Bot; point: { x: number; y: number } }>();
   const [editing, setEditing] = useState<Bot>();
   const [removing, setRemoving] = useState<Bot>();
+  const [platformOpen, setPlatformOpen] = useState(false);
   const ids = bots.map((bot) => bot.id).join();
   const list = useRef<HTMLUListElement>(null);
   const rowTops = useRef(new Map<string, number>());
@@ -358,7 +360,9 @@ export function BotNav({
     };
     requestAnimationFrame(focus);
   };
-  const openMenu = (bot: Bot, point: { x: number; y: number }) => setMenu({ bot, point });
+  const openMenu = (bot: Bot, point: { x: number; y: number }) => {
+    if (!bot.managed) setMenu({ bot, point });
+  };
   return (
     <nav className="bot-nav" aria-label="Chats">
       <div className="bot-top">
@@ -448,7 +452,14 @@ export function BotNav({
                           bleed={navBleed}
                         />
                         <span className="bot-meta">
-                          <span className="bot-name">{bot.name}</span>
+                          <span className="bot-name">
+                            {bot.name}
+                            {bot.managed
+                              ? bot.subscriptionStatus === 'active'
+                                ? ' · 订阅'
+                                : ' · 到期'
+                              : ''}
+                          </span>
                           <span className={`bot-sub${isUnread ? ' bot-sub-unread' : ''}`}>
                             {bot.status === 'working' ? (
                               <LiveLine item={live} history={false} />
@@ -486,6 +497,10 @@ export function BotNav({
             <span>{item.label}</span>
           </a>
         ))}
+        <button type="button" className="bot-foot-item" onClick={() => setPlatformOpen(true)}>
+          <Blocks size={16} aria-hidden="true" />
+          <span>助手平台</span>
+        </button>
         <button
           type="button"
           className="bot-foot-item"
@@ -516,6 +531,11 @@ export function BotNav({
       )}
       {removing && (
         <RemoveBotDialog key={removing.id} bot={removing} onClose={() => setRemoving(undefined)} />
+      )}
+      {platformOpen && (
+        <Suspense fallback={null}>
+          <PlatformAccountDialog open onOpenChange={setPlatformOpen} />
+        </Suspense>
       )}
     </nav>
   );

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isClayAvatar } from './clay-avatar.ts';
 import { isMessageReaction } from './emoji.ts';
 import type { ModelSelection } from './models';
+import type { PlatformQuickAction, PlatformSubscriptionStatus } from './platform-contracts.ts';
 import { uploadedAvatarPattern } from './bot-profile.ts';
 
 export {
@@ -40,4 +41,10 @@ export interface Bot {
   question: string | null;
   lastMessage: { from: 'owner' | 'bot'; text: string; at: string } | null;
   latestReply: { id: string; at: string } | null;
+  managed?: boolean;
+  subscriptionId?: string | null;
+  subscriptionStatus?: PlatformSubscriptionStatus | null;
+  platformVersion?: number | null;
+  quickActions?: PlatformQuickAction[];
+  defaultArtifactId?: string | null;
 }

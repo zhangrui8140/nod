@@ -18,6 +18,10 @@ import {
 import { pickBotClayAvatar } from '../shared/clay-avatar.ts';
 import { plainText } from '../shared/plain-text.ts';
 import type { ModelSelection } from '../shared/models.ts';
+import type {
+  PlatformQuickAction,
+  PlatformSubscriptionStatus,
+} from '../shared/platform-contracts.ts';
 import { modelSelectionInput } from './models.ts';
 import { activeThreadSql } from './history.ts';
 import { cancellationTransaction } from './db.ts';
@@ -135,8 +139,15 @@ export function createBots(options: {
       last_at: Date | null;
       latest_id: string | null;
       latest_at: Date | null;
+      platform_subscription_id: string | null;
+      platform_version: number | null;
+      subscription_status: PlatformSubscriptionStatus | null;
+      quick_actions: PlatformQuickAction[] | null;
+      default_artifact_id: string | null;
     }>(
-      `SELECT b.id,b.name,b.job,b.instructions,b.avatar,b.model,b.created_at,t.status,q.text AS question,
+      `SELECT b.id,b.name,b.job,b.instructions,b.avatar,b.model,b.created_at,
+         b.platform_subscription_id,b.platform_version,b.subscription_status,b.quick_actions,b.default_artifact_id,
+         t.status,q.text AS question,
          last.role AS last_role,last.text AS last_text,last.created_at AS last_at,latest.id AS latest_id,latest.created_at AS latest_at
        FROM bots b
        LEFT JOIN LATERAL (SELECT u.id,u.status FROM turns u WHERE u.owner_id=b.owner_id AND u.bot_id=b.id
@@ -178,6 +189,16 @@ export function createBots(options: {
           row.latest_id && row.latest_at
             ? { id: row.latest_id, at: row.latest_at.toISOString() }
             : null,
+        ...(row.platform_subscription_id
+          ? {
+              managed: true,
+              subscriptionId: row.platform_subscription_id,
+              subscriptionStatus: row.subscription_status ?? 'active',
+              platformVersion: row.platform_version,
+              quickActions: row.quick_actions ?? [],
+              defaultArtifactId: row.default_artifact_id,
+            }
+          : {}),
       };
     });
   }
@@ -293,11 +314,16 @@ export function createBots(options: {
   }
 
   async function update(client: PoolClient, id: string, change: BotChange) {
-    const current = await client.query(
-      'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR UPDATE',
-      [id, ownerId],
-    );
-    if (!current.rowCount) throw failure('This bot was removed.', 404);
+    const current = (
+      await client.query<{ platform_subscription_id: string | null }>(
+        'SELECT platform_subscription_id FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR UPDATE',
+        [id, ownerId],
+      )
+    ).rows[0];
+    if (!current) throw failure('This bot was removed.', 404);
+    if (current.platform_subscription_id) {
+      throw failure('This subscribed assistant is managed by the Assistant Platform.', 403);
+    }
     const name = change.name === undefined ? undefined : await freeName(client, change.name, id);
     if (change.avatar) await keepAvatar(client, change.avatar);
     if (change.model) checkModel(change.model);
@@ -320,13 +346,23 @@ export function createBots(options: {
   async function remove(client: PoolClient, threadId: string, id: string, actor: 'user' | 'agent') {
     const capture = snapshotAnalytics(options.analytics);
     const current = (
-      await client.query<{ created_at: Date; turns: number }>(
-        `SELECT b.created_at,(SELECT count(*)::int FROM turns t WHERE t.owner_id=b.owner_id AND t.bot_id=b.id) AS turns
+      await client.query<{
+        created_at: Date;
+        turns: number;
+        platform_subscription_id: string | null;
+      }>(
+        `SELECT b.created_at,b.platform_subscription_id,(SELECT count(*)::int FROM turns t WHERE t.owner_id=b.owner_id AND t.bot_id=b.id) AS turns
          FROM bots b WHERE b.id=$1 AND b.owner_id=$2 AND b.archived_at IS NULL`,
         [id, ownerId],
       )
     ).rows[0];
     if (!current) throw failure('This bot was already removed.', 404);
+    if (current.platform_subscription_id) {
+      throw failure(
+        'This subscribed assistant is managed by the Assistant Platform. Sign out or update your subscription to manage it.',
+        403,
+      );
+    }
     const { browsers } = await cancelTurns(client, threadId, { botId: id });
     await client.query(
       'UPDATE bots SET archived_at=now(),updated_at=now() WHERE id=$1 AND owner_id=$2',
@@ -450,5 +486,114 @@ export function createBots(options: {
     });
   }
 
-  return { list, get, create, update, remove, work, retire, registerRoutes };
+  async function upsertPlatformBot(
+    client: PoolClient,
+    input: {
+      subscriptionId: string;
+      assistantId: string;
+      name: string;
+      job: string;
+      avatar: string;
+      greeting: string;
+      version: number;
+      status: PlatformSubscriptionStatus;
+      model: ModelSelection;
+      quickActions: PlatformQuickAction[];
+      defaultArtifactId: string | null;
+    },
+  ) {
+    const existing = (
+      await client.query<{ id: string; default_artifact_id: string | null }>(
+        `SELECT id,default_artifact_id FROM bots
+         WHERE owner_id=$1 AND platform_subscription_id=$2 FOR UPDATE`,
+        [ownerId, input.subscriptionId],
+      )
+    ).rows[0];
+    if (existing) {
+      await client.query(
+        `UPDATE bots SET name=$3,job=$4,instructions='',avatar=$5,model=$6::jsonb,
+           platform_assistant_id=$7,platform_version=$8,subscription_status=$9,
+           quick_actions=$10::jsonb,default_artifact_id=COALESCE($11::uuid,default_artifact_id),
+           archived_at=NULL,updated_at=now()
+         WHERE id=$1 AND owner_id=$2`,
+        [
+          existing.id,
+          ownerId,
+          botName(input.name) || input.name.slice(0, botNameLimit),
+          input.job.slice(0, botJobLimit),
+          input.avatar,
+          JSON.stringify(input.model),
+          input.assistantId,
+          input.version,
+          input.status,
+          JSON.stringify(input.quickActions),
+          input.defaultArtifactId,
+        ],
+      );
+      return { id: existing.id, created: false };
+    }
+    const id = randomUUID();
+    let name = botName(input.name) || input.name.slice(0, botNameLimit);
+    const conflict = await client.query(
+      'SELECT 1 FROM bots WHERE owner_id=$1 AND archived_at IS NULL AND lower(name)=lower($2)',
+      [ownerId, name],
+    );
+    if (conflict.rowCount || name.toLowerCase() === 'nod') {
+      name = `${name.slice(0, Math.max(1, botNameLimit - 5))} (订阅)`;
+    }
+    await client.query(
+      `INSERT INTO bots(
+         id,owner_id,name,job,instructions,avatar,model,uid,
+         platform_subscription_id,platform_assistant_id,platform_version,
+         subscription_status,quick_actions,default_artifact_id
+       ) VALUES($1,$2,$3,$4,'',$5,$6::jsonb,(SELECT COALESCE(max(uid),99999)+1 FROM bots WHERE owner_id=$2),
+         $7,$8,$9,$10,$11::jsonb,$12::uuid)`,
+      [
+        id,
+        ownerId,
+        name,
+        input.job.slice(0, botJobLimit),
+        input.avatar,
+        JSON.stringify(input.model),
+        input.subscriptionId,
+        input.assistantId,
+        input.version,
+        input.status,
+        JSON.stringify(input.quickActions),
+        input.defaultArtifactId,
+      ],
+    );
+    const thread = await activeThread(client, ownerId);
+    await client.query(
+      `INSERT INTO messages(id,owner_id,role,text,thread_id,bot_id,created_at)
+       VALUES($1,$2,'assistant',$3,$4,$5,clock_timestamp())`,
+      [randomUUID(), ownerId, input.greeting, thread.id, id],
+    );
+    return { id, created: true };
+  }
+
+  async function setPlatformSubscriptionStatus(
+    client: PoolClient,
+    subscriptionId: string,
+    status: PlatformSubscriptionStatus,
+  ) {
+    await client.query(
+      `UPDATE bots SET subscription_status=$3,updated_at=now()
+       WHERE owner_id=$1 AND platform_subscription_id=$2`,
+      [ownerId, subscriptionId, status],
+    );
+  }
+
+  return {
+    list,
+    get,
+    create,
+    update,
+    remove,
+    upsertPlatformBot,
+    setPlatformSubscriptionStatus,
+    work,
+    retire,
+    registerRoutes,
+  };
 }

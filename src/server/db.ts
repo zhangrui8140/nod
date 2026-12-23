@@ -166,6 +166,23 @@ export async function initializeDatabase() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS bots_name ON bots(owner_id,lower(name)) WHERE archived_at IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS bots_uid ON bots(owner_id,uid);
+    ALTER TABLE bots ADD COLUMN IF NOT EXISTS platform_subscription_id uuid;
+    ALTER TABLE bots ADD COLUMN IF NOT EXISTS platform_assistant_id uuid;
+    ALTER TABLE bots ADD COLUMN IF NOT EXISTS platform_version integer;
+    ALTER TABLE bots ADD COLUMN IF NOT EXISTS subscription_status text;
+    ALTER TABLE bots ADD COLUMN IF NOT EXISTS quick_actions jsonb NOT NULL DEFAULT '[]';
+    ALTER TABLE bots ADD COLUMN IF NOT EXISTS default_artifact_id uuid;
+    CREATE UNIQUE INDEX IF NOT EXISTS bots_platform_subscription ON bots(owner_id,platform_subscription_id) WHERE platform_subscription_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS platform_account (
+      owner_id text PRIMARY KEY,
+      platform_url text NOT NULL,
+      user_id text NOT NULL,
+      user_email text NOT NULL,
+      user_name text NOT NULL,
+      user_role text NOT NULL,
+      model_connection_id uuid,
+      synced_at timestamptz NOT NULL DEFAULT now()
+    );
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS bot_id uuid;
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS speaker_bot_id uuid;
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS mentions jsonb;

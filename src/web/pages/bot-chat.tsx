@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Artifact, Message, MessageHistoryPage } from '../../shared/contracts';
+import { formatPanelActionMessage, type PanelAction } from '../../shared/panel-action';
 import { api, errorMessage } from '../lib/api';
+import { useArtifactDrawer } from '../components/artifact-context';
 import { Button, Notice } from '../components/ui';
 import { ChatTop } from '../components/bots';
 import { ChatBot, type Bot } from '../lib/bots';
@@ -54,6 +56,71 @@ export function BotChat({
   const [failure, setFailure] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [tools, setTools] = useState<HTMLDivElement | null>(null);
+  const [pendingAction, setPendingAction] = useState<PanelAction | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const drawer = useArtifactDrawer();
+  const autoOpenedFor = useRef<string | null>(null);
+  const inactiveSubscription = Boolean(bot.managed && bot.subscriptionStatus !== 'active');
+
+  async function dispatchPanelAction(action: PanelAction) {
+    if (inactiveSubscription || actionBusy) return;
+    setActionBusy(true);
+    try {
+      const formatted = formatPanelActionMessage(action);
+      await api('/api/messages', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          botId: bot.id,
+          displayText: formatted.displayText,
+          text: formatted.text,
+          attachmentIds: [],
+        }),
+      });
+      await refresh();
+    } catch (cause) {
+      setFailure(errorMessage(cause));
+    } finally {
+      setActionBusy(false);
+      setPendingAction(null);
+    }
+  }
+
+  async function sendQuickPrompt(prompt: string) {
+    if (inactiveSubscription || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await api('/api/messages', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ botId: bot.id, text: prompt, attachmentIds: [] }),
+      });
+      await refresh();
+    } catch (cause) {
+      setFailure(errorMessage(cause));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!visible || !bot.managed || !bot.defaultArtifactId) return;
+    if (autoOpenedFor.current === bot.id) return;
+    autoOpenedFor.current = bot.id;
+    drawer.open(bot.defaultArtifactId);
+  }, [visible, bot.id, bot.managed, bot.defaultArtifactId, drawer]);
+
+  useEffect(() => {
+    if (!visible || !bot.managed) return;
+    const onPanelAction = (event: Event) => {
+      const detail = (event as CustomEvent<PanelAction>).detail;
+      if (!detail || inactiveSubscription) return;
+      if (detail.mode === 'query') void dispatchPanelAction(detail);
+      else setPendingAction(detail);
+    };
+    window.addEventListener('nod:panel-action', onPanelAction);
+    return () => window.removeEventListener('nod:panel-action', onPanelAction);
+  }, [visible, bot.id, bot.managed, inactiveSubscription, actionBusy]);
   const request = useRef(0);
   const chatTurns = state.turns.filter((turn) => turn.botId === bot.id);
   const passTargets = new Set(
@@ -138,6 +205,61 @@ export function BotChat({
   return (
     <div className="bot-chat-route chat-surface">
       <ChatTop bot={bot} toolsRef={setTools} />
+      {inactiveSubscription && (
+        <div style={{ padding: '8px 16px' }}>
+          <Notice>该订阅助手已到期或暂停，历史对话与工作台文件仍可查阅，续订后可继续交互。</Notice>
+        </div>
+      )}
+      {pendingAction && (
+        <div
+          style={{
+            margin: '8px 16px 0',
+            padding: '10px 12px',
+            borderRadius: 10,
+            border: '1px solid var(--border, #d0d5dd)',
+            background: 'var(--surface, #fff)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            fontSize: 13,
+          }}
+        >
+          <span>工作台请求执行：{pendingAction.title}</span>
+          <span style={{ display: 'flex', gap: 8 }}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={actionBusy}
+              onClick={() => setPendingAction(null)}
+            >
+              取消
+            </Button>
+            <Button
+              size="sm"
+              disabled={actionBusy}
+              onClick={() => void dispatchPanelAction(pendingAction)}
+            >
+              {actionBusy ? '提交中…' : '确认提交'}
+            </Button>
+          </span>
+        </div>
+      )}
+      {bot.managed && !inactiveSubscription && Boolean(bot.quickActions?.length) && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '6px 16px 0' }}>
+          {bot.quickActions!.map((qa) => (
+            <Button
+              key={qa.id}
+              size="sm"
+              variant="outline"
+              disabled={actionBusy}
+              onClick={() => void sendQuickPrompt(qa.prompt)}
+            >
+              {qa.label}
+            </Button>
+          ))}
+        </div>
+      )}
       {!page && failure && (
         <div className="initial-loading">
           <Notice>{failure}</Notice>

@@ -13,5 +13,5 @@
     "noEmit": true,
     "types": ["node", "vite/client", "@fastify/static"]
   },
-  "include": ["src", "tests", "desktop/ui", "vite.config.ts"]
+  "include": ["src", "platform", "tests", "desktop/ui", "vite.config.ts"]
 }

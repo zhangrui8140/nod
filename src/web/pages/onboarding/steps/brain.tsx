@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -6,6 +8,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react';
+const PlatformAccountDialog = lazy(() => import('../../../components/platform-account-dialog'));
 import {
   Check,
   ChevronDown,
@@ -707,6 +710,7 @@ export function Brain({ arrived, onNext, onBack }: StepProps) {
   const { revealed, typing, done, skip } = useReveal(sequence, { enabled: arrived === 'forward' });
   const c = useConnect();
   const [picked, setPicked] = useState<ModelProvider>();
+  const [platformOpen, setPlatformOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState('');
   const [restore, setRestore] = useState<ModelProvider>();
@@ -831,6 +835,22 @@ export function Brain({ arrived, onNext, onBack }: StepProps) {
             </button>
           </li>
         )}
+        <li>
+          <button
+            type="button"
+            className="ob-brain-provider"
+            disabled={c.locked}
+            onClick={() => setPlatformOpen(true)}
+          >
+            <span className="ob-brain-provider-name">
+              Sign in with Assistant Platform
+              <span className="ob-brain-provider-hint">
+                Sync subscribed assistants without bringing your own API key
+              </span>
+            </span>
+            <ChevronRight size={12} aria-hidden="true" />
+          </button>
+        </li>
       </ul>
     </>
   );
@@ -936,6 +956,21 @@ export function Brain({ arrived, onNext, onBack }: StepProps) {
         nextLabel={view === 'done' && c.issue ? 'Continue anyway' : undefined}
         nextDisabled={!c.ready || c.models.busy || c.checking || c.signingIn || c.verifying}
       />
+      {platformOpen && (
+        <Suspense fallback={null}>
+          <PlatformAccountDialog
+            open={platformOpen}
+            onOpenChange={setPlatformOpen}
+            onSynced={(state) => {
+              if (state.connected) {
+                void pageDataCache.refresh('/api/models');
+                void c.models.refresh();
+                onNext();
+              }
+            }}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

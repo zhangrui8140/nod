@@ -32,7 +32,11 @@
     "eval:capability": "tsx evals/src/cli.ts",
     "typecheck": "bun check --no-script",
     "generate:app-schemas": "tsx scripts/app-schemas.ts",
-    "rotate:vault-key": "tsx src/server/rotate-vault-key.ts"
+    "rotate:vault-key": "tsx src/server/rotate-vault-key.ts",
+    "platform:dev": "tsx watch platform/server/index.ts",
+    "platform:web:dev": "vite --config platform/vite.config.ts",
+    "platform:build": "vite build --config platform/vite.config.ts",
+    "platform:start": "tsx platform/server/index.ts"
   },
   "dependencies": {
     "@audio/decode-mp3": "1.3.1",

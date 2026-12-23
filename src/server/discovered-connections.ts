@@ -60,6 +60,7 @@ type AccountRow = {
   account_id: string;
   paths: AccessPath[];
   reconnect_required: boolean;
+  platform_bot_id: string | null;
 };
 type ProposalRow = {
   id: string;
@@ -278,7 +279,10 @@ export async function createDiscoveredConnections(
     ALTER TABLE discovered_connections ADD COLUMN IF NOT EXISTS account_id uuid NOT NULL DEFAULT gen_random_uuid(),
       ADD COLUMN IF NOT EXISTS reconnect_required boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS replaced_at timestamptz,
-      ADD COLUMN IF NOT EXISTS display_name text;
+      ADD COLUMN IF NOT EXISTS display_name text,
+      ADD COLUMN IF NOT EXISTS platform_bot_id uuid;
+    CREATE UNIQUE INDEX IF NOT EXISTS discovered_connections_platform_bot
+      ON discovered_connections(owner_id,platform_bot_id) WHERE platform_bot_id IS NOT NULL;
     ALTER TABLE discovered_connection_proposals ADD COLUMN IF NOT EXISTS oauth_status text,
       ADD COLUMN IF NOT EXISTS link_hash text,
       ADD COLUMN IF NOT EXISTS callback_return_to text,
@@ -312,7 +316,7 @@ export async function createDiscoveredConnections(
   async function list(client?: PoolClient): Promise<Connection[]> {
     const rows = (
       await (client ?? pool).query<AccountRow>(
-        'SELECT * FROM discovered_connections WHERE owner_id=$1 ORDER BY created_at',
+        'SELECT * FROM discovered_connections WHERE owner_id=$1 AND platform_bot_id IS NULL ORDER BY created_at',
         [owner],
       )
     ).rows;
@@ -1374,6 +1378,13 @@ export async function createDiscoveredConnections(
   }
   async function disconnect(connectionId: string, service: string) {
     const removed = await transaction(async (client) => {
+      const check = await client.query<{ platform_bot_id: string | null }>(
+        'SELECT platform_bot_id FROM discovered_connections WHERE id=$1 AND owner_id=$2 AND service=$3',
+        [z.uuid().parse(connectionId), owner, service],
+      );
+      if (check.rows[0]?.platform_bot_id) {
+        throw error('This platform-managed connection cannot be disconnected directly.', 403);
+      }
       const result = await client.query<AccountRow>(
         'DELETE FROM discovered_connections WHERE id=$1 AND owner_id=$2 AND service=$3 RETURNING *',
         [z.uuid().parse(connectionId), owner, service],
@@ -1543,11 +1554,14 @@ export async function createDiscoveredConnections(
     );
     return { accounts };
   }
-  async function servers(): Promise<ConnectedMcpServer[]> {
+  async function servers(botId?: string | null): Promise<ConnectedMcpServer[]> {
     const rows = (
       await pool.query<AccountRow>(
-        'SELECT * FROM discovered_connections WHERE owner_id=$1 AND NOT reconnect_required ORDER BY created_at',
-        [owner],
+        `SELECT * FROM discovered_connections
+         WHERE owner_id=$1 AND NOT reconnect_required
+           AND (platform_bot_id IS NULL OR ($2::uuid IS NOT NULL AND platform_bot_id=$2::uuid))
+         ORDER BY created_at`,
+        [owner, botId ?? null],
       )
     ).rows;
     const loaded = await Promise.all(
@@ -1794,7 +1808,7 @@ export async function createDiscoveredConnections(
         await lockDisplayName(client, service);
         const result = await client.query(
           `UPDATE discovered_connections SET display_name=$3
-           WHERE owner_id=$1 AND service=$2 AND paths @> '[{"kind":"mcp"}]'::jsonb`,
+           WHERE owner_id=$1 AND service=$2 AND platform_bot_id IS NULL AND paths @> '[{"kind":"mcp"}]'::jsonb`,
           [owner, service, input.data.name],
         );
         if (!result.rowCount) throw error('This custom MCP server is unavailable.', 404);
@@ -1976,6 +1990,60 @@ export async function createDiscoveredConnections(
           .send(await complete(request.params.id, request.body)),
     );
   }
+  async function upsertPlatformMcp(input: {
+    botId: string;
+    serviceSlug: string;
+    name: string;
+    endpoint: string;
+    token: string;
+    local?: boolean;
+    client?: PoolClient;
+  }) {
+    const run = async (client: PoolClient) => {
+      const existing = (
+        await client.query<{ id: string; paths: AccessPath[] }>(
+          'SELECT id,paths FROM discovered_connections WHERE owner_id=$1 AND platform_bot_id=$2 FOR UPDATE',
+          [owner, input.botId],
+        )
+      ).rows[0];
+      const connectionId = existing?.id ?? randomUUID();
+      const pathId = existing?.paths[0]?.id ?? randomUUID();
+      const paths: AccessPath[] = [
+        {
+          id: pathId,
+          kind: 'mcp',
+          endpoint: input.endpoint,
+          auth: 'bearer',
+          ...(input.local ? { local: true } : {}),
+        },
+      ];
+      if (existing) {
+        await client.query(
+          `UPDATE discovered_connections
+           SET service=$3,name=$4,paths=$5::jsonb,reconnect_required=false
+           WHERE id=$1 AND owner_id=$2`,
+          [connectionId, owner, input.serviceSlug, input.name, JSON.stringify(paths)],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO discovered_connections(
+             id,owner_id,service,name,account_name,paths,reconnect_required,platform_bot_id
+           ) VALUES($1,$2,$3,$4,'platform',$5::jsonb,false,$6)`,
+          [connectionId, owner, input.serviceSlug, input.name, JSON.stringify(paths), input.botId],
+        );
+      }
+      await options.grantVault.put(connectionId, input.token, client);
+      return connectionId;
+    };
+    return input.client ? run(input.client) : transaction(run, pool);
+  }
+  async function disablePlatformMcp(botId: string, client?: PoolClient) {
+    const target = client ?? pool;
+    await target.query(
+      'UPDATE discovered_connections SET reconnect_required=true WHERE owner_id=$1 AND platform_bot_id=$2',
+      [owner, botId],
+    );
+  }
   return {
     apps,
     binding,
@@ -1991,6 +2059,8 @@ export async function createDiscoveredConnections(
     reconnect,
     search,
     servers,
+    upsertPlatformMcp,
+    disablePlatformMcp,
     validate: async (action: string, args: Record<string, unknown>, client?: PoolClient) => {
       await selected(action, args, client);
     },

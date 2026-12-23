@@ -104,6 +104,8 @@ import {
 } from '../providers/discovered/remote.ts';
 import { createDiscoveredOAuth } from '../providers/discovered/oauth.ts';
 import { createDiscoveredConnections } from './discovered-connections.ts';
+import { createPlatformDirectoryClient } from '../providers/platform/client.ts';
+import { createPlatformSync } from './platform-sync.ts';
 import { bundledApps } from './app-catalog.ts';
 import { createLocalFiles, isLocalFilesAction } from './local-files.ts';
 import { createChromeBrowser, isChromeAction } from './chrome-browser.ts';
@@ -1652,6 +1654,15 @@ async function initializeApplication(
     resumeConnection: resumeAfterConnection,
     refresh,
   });
+  const platformSync = createPlatformSync({
+    pool,
+    ownerId,
+    client: createPlatformDirectoryClient(),
+    grantVault,
+    bots,
+    discovered,
+    models: adapters.models,
+  });
   let vault!: Awaited<ReturnType<typeof createVault>>;
   let vaultAccess!: Awaited<ReturnType<typeof createVaultAccess>>;
   let payments!: Awaited<ReturnType<typeof createPayments>>;
@@ -2731,7 +2742,7 @@ async function initializeApplication(
         sourceId.startsWith('proactivity:') && !(await proactivity.canRun()),
       accountProfile,
       connectedApps: integrations.connectedApps,
-      mcpServers: discovered.servers,
+      mcpServers: (botId) => discovered.servers(botId),
       memoryContext: memory.context,
       recall: personal.recall,
       learnedSkills: learnedSkills.index,
@@ -3550,6 +3561,7 @@ async function initializeApplication(
   onboardingProfile.registerRoutes(app);
   tasks.registerRoutes(app);
   bots.registerRoutes(app);
+  platformSync.registerRoutes(app);
   triage.registerRoutes(app);
   let channelSettings: Awaited<ReturnType<typeof createChannelSettings>> | undefined;
   let lastChannelObservation: { consentVersion: number; signature: string } | undefined;

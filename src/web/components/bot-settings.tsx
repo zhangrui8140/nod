@@ -647,6 +647,58 @@ function RemoveBotLink({ bot }: { bot: Bot }) {
   );
 }
 
+function ManagedPlatformSettings({ bot }: { bot: Bot }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function sync() {
+    setBusy(true);
+    setError('');
+    try {
+      await api('/api/platform/sync', { method: 'POST' });
+      botsChanged();
+      toast('已同步最新助手配置');
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="panel-rows">
+      <div className="panel-row">
+        <div className="panel-row-head panel-row-still">
+          <span>来源</span>
+          <span className="panel-row-value">Nod 助手平台托管</span>
+        </div>
+      </div>
+      <div className="panel-row">
+        <div className="panel-row-head panel-row-still">
+          <span>订阅状态</span>
+          <span className="panel-row-value">
+            {bot.subscriptionStatus === 'active' ? '生效中' : '已到期 / 暂停（历史只读）'}
+          </span>
+        </div>
+      </div>
+      <div className="panel-row">
+        <div className="panel-row-head panel-row-still">
+          <span>版本</span>
+          <span className="panel-row-value">v{bot.platformVersion ?? 1}</span>
+        </div>
+      </div>
+      <div className="panel-row">
+        <div className="panel-row-head panel-row-still">
+          <span>底层指令与工具</span>
+          <span className="panel-row-value">云端黑盒保护</span>
+        </div>
+      </div>
+      {error && <Notice kind="error">{error}</Notice>}
+      <Button variant="outline" disabled={busy} onClick={() => void sync()}>
+        {busy ? '同步中…' : '同步助手配置'}
+      </Button>
+    </div>
+  );
+}
+
 export function BotPanelContent({
   bot,
   tasks,
@@ -717,6 +769,8 @@ export function BotPanelContent({
             onOpen={onOpen}
             onAsk={onAsk}
           />
+        ) : bot?.managed ? (
+          <ManagedPlatformSettings bot={bot} />
         ) : bot ? (
           <>
             <div className="panel-rows">
