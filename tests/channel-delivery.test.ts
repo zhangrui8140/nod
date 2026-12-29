@@ -14,7 +14,7 @@ import type {
   InboundMessage,
   MessagingTransport,
 } from '../src/ports/messaging.ts';
-import { MessagingConnectionError } from '../src/ports/messaging.ts';
+import { MessagingConnectionError, MessagingDeferredError } from '../src/ports/messaging.ts';
 import { createChatSdkTransport } from '../src/providers/chat-sdk/index.ts';
 import { createChatSdkSetupVerifier } from '../src/providers/chat-sdk/settings.ts';
 import {
@@ -76,18 +76,44 @@ test('channel observations require pairing or a live link and omit private accou
       webhookStatus: 'manual_setup',
       accountHandle: 'private-number',
     },
+    {
+      provider: 'wechat',
+      enabled: false,
+      mode: 'linked',
+      accountHandle: 'private-wechat-user',
+    },
   ] as const;
   assert.deepEqual(channelConnectionObservations([...channels]), [
     { channel: 'telegram', state: 'setup_pending' },
     { channel: 'whatsapp', state: 'configured_unverified' },
+    { channel: 'wechat', state: 'disabled' },
   ]);
+  assert.deepEqual(
+    channelConnectionObservations([
+      channels[0],
+      channels[1],
+      { ...channels[2], enabled: true, connectionState: 'awaiting_scan' },
+    ]),
+    [
+      { channel: 'telegram', state: 'setup_pending' },
+      { channel: 'whatsapp', state: 'configured_unverified' },
+      { channel: 'wechat', state: 'setup_pending' },
+    ],
+  );
   const paired = channelConnectionObservations([
     { ...channels[0], pairingExpiresAt: undefined, allowedUserId: '123' },
     { ...channels[1], mode: 'linked', connectionState: 'connected' },
+    {
+      ...channels[2],
+      enabled: true,
+      connectionState: 'connected',
+      allowedUserId: 'private-owner-id',
+    },
   ]);
   assert.deepEqual(paired, [
     { channel: 'telegram', state: 'connected' },
     { channel: 'whatsapp', state: 'connected' },
+    { channel: 'wechat', state: 'connected' },
   ]);
   assert.equal(JSON.stringify(paired).includes('private'), false);
   assert.equal(JSON.stringify(paired).includes('123'), false);
@@ -491,7 +517,7 @@ test(
     assert.deepEqual((await pool.query('SELECT * FROM channel_settings')).rows, rows);
     const observeManaged = async (
       environment: Record<string, string | undefined>,
-      provider: 'telegram' | 'whatsapp',
+      provider: 'telegram' | 'whatsapp' | 'wechat',
     ) => {
       let last: ChannelConnectionObservation[] = [];
       const candidate = await createChannelSettings(pool, {
@@ -1049,7 +1075,9 @@ test(
     const options = {
       keyStore: { id: 'fixture', configured: true, getKey: async () => key },
       verifier: {
-        verify: async (provider: 'telegram' | 'whatsapp'): Promise<ChannelSetupConfiguration> => {
+        verify: async (
+          provider: 'telegram' | 'whatsapp' | 'wechat',
+        ): Promise<ChannelSetupConfiguration> => {
           if (fails) throw new Error('secret-provider-error');
           if (provider === 'whatsapp')
             return {
@@ -5004,6 +5032,63 @@ test(
       await ask('Shall I open the synthetic sheet?', 4);
       await channels.drain();
       assert.ok(!sent.some((text) => text.includes('Shall I open the synthetic sheet?')));
+    } finally {
+      await channels.close();
+    }
+  },
+);
+
+test(
+  'WeChat deferred outbox messages stay pending without spin-looping and flush in order after a fresh inbound message',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 15_000 },
+  async (t) => {
+    const { pool, receive, reply, create, transport } = await outboxFixture(t, undefined, 'wechat');
+    let hasContext = false;
+    let attempts = 0;
+    const delivered: string[] = [];
+    transport.post = async (input) => {
+      attempts++;
+      if (!hasContext) throw new MessagingDeferredError('WeChat context token missing.');
+      delivered.push(input.text);
+      return { id: `wc-${delivered.length}` };
+    };
+    const channels = await create();
+    try {
+      receive('111', 'wc-init', 'wechat-chat', 'Start');
+      await channels.drain();
+      const firstTurn = (
+        await pool.query(
+          "SELECT turn_id FROM channel_inbox WHERE source_id='channel:wechat:bot:wc-init'",
+        )
+      ).rows[0].turn_id as string;
+      await reply(firstTurn, 'First brief', randomUUID(), 1);
+      await reply(firstTurn, 'Second alert', randomUUID(), 2);
+      await channels.drain();
+      assert.equal(attempts, 1);
+      const deferredRows = (
+        await pool.query(
+          'SELECT o.state,o.reason FROM channel_outbox o JOIN messages m ON m.id=o.message_id ORDER BY m.created_at,m.id',
+        )
+      ).rows;
+      assert.deepEqual(deferredRows, [
+        { state: 'pending', reason: 'awaiting_reply_context' },
+        { state: 'pending', reason: null },
+      ]);
+
+      await channels.drain();
+      assert.equal(attempts, 1);
+
+      hasContext = true;
+      receive('111', 'wc-fresh', 'wechat-chat', 'Hello again');
+      await channels.drain();
+      assert.deepEqual(delivered, ['First brief', 'Second alert']);
+      const sentRows = (
+        await pool.query('SELECT state,reason FROM channel_outbox ORDER BY created_at,message_id')
+      ).rows;
+      assert.deepEqual(sentRows, [
+        { state: 'sent', reason: null },
+        { state: 'sent', reason: null },
+      ]);
     } finally {
       await channels.close();
     }

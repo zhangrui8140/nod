@@ -9,8 +9,9 @@ import {
   Square,
 } from '../components/icons';
 import type { Activity, Schedule, ScheduleHistory, ScheduleRun } from '../../shared/contracts';
-import { StatusIcon, statusLabels } from '../components/turn-status';
+import { StatusIcon, statusLabel, statusLabels } from '../components/turn-status';
 import { usePageData } from '../hooks/use-page-data';
+import { useLanguage } from '../hooks/use-language';
 import { api, errorMessage, requestAccountVersion } from '../lib/api';
 import { pageDataCache } from '../lib/page-data-cache';
 import { schedulesPath, uncertainScheduleMutation } from '../lib/schedule-reconciliation';
@@ -42,6 +43,7 @@ export function scheduleAskText(
 }
 
 function useScheduleRunner(schedule: Schedule, activity: Activity[], onStart?: () => void) {
+  const { lang, tr } = useLanguage();
   const dateFormat = useDateFormat();
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -75,12 +77,12 @@ function useScheduleRunner(schedule: Schedule, activity: Activity[], onStart?: (
   const questionMessageId =
     activeStatus === 'waiting' ? (activeRun?.questionMessageId ?? null) : null;
   const runLabel = starting
-    ? 'Starting…'
+    ? tr('Starting…', '正在启动…')
     : activeStatus
-      ? statusLabels[activeStatus]
+      ? statusLabel(activeStatus, lang)
       : pendingRun.current
-        ? 'Try again'
-        : 'Run now';
+        ? tr('Try again', '重试')
+        : tr('Run now', '立即运行');
   async function runNow() {
     if (working.current || activeStatus) return;
     working.current = true;
@@ -170,13 +172,13 @@ function useScheduleRunner(schedule: Schedule, activity: Activity[], onStart?: (
   }
   const timing = [
     ranOnce
-      ? statusLabels[schedule.lastRun!.status]
+      ? statusLabel(schedule.lastRun!.status, lang)
       : !schedule.enabled
-        ? 'Paused'
+        ? tr('Paused', '已暂停')
         : schedule.kind === 'once'
-          ? 'One time'
+          ? tr('One time', '单次')
           : null,
-    schedule.needsInstruction ? 'Review instruction' : null,
+    schedule.needsInstruction ? tr('Review instruction', '待审核指令') : null,
     schedule.kind === 'once'
       ? schedule.runAt
         ? date(schedule.runAt)
@@ -217,6 +219,7 @@ export function ScheduleRow({
   onAsk(text: string): void;
   onOpen?(): void;
 }) {
+  const { lang, tr } = useLanguage();
   const dateFormat = useDateFormat();
   const [showRuns, setShowRuns] = useState(false);
   const [toggled, setOpen] = useState(false);
@@ -292,13 +295,13 @@ export function ScheduleRow({
                 onClick={() => focusMessage(questionMessageId)}
               >
                 <MessageCircle size={12} aria-hidden="true" />
-                Needs your input
+                {tr('Needs your input', '等待你的输入')}
               </button>
             ) : (
               activeStatus && (
                 <span className="task-status" data-status={activeStatus}>
                   <StatusIcon status={activeStatus} />
-                  {statusLabels[activeStatus]}
+                  {statusLabel(activeStatus, lang)}
                 </span>
               )
             )}
@@ -380,14 +383,17 @@ export function ScheduleRow({
                     ) : (
                       <Square size={16} aria-hidden="true" />
                     )}
-                    {stopping ? 'Stopping…' : 'Stop this run'}
+                    {stopping ? tr('Stopping…', '正在停止…') : tr('Stop this run', '停止本次运行')}
                   </Button>
                 )}
                 <ScheduleEditor schedule={schedule} change={change} />
                 <Button
                   variant="ghost"
                   size="sm"
-                  aria-label={`Ask Nod about ${schedule.title}`}
+                  aria-label={tr(
+                    `Ask Nod about ${schedule.title}`,
+                    `向 Nod 询问 ${schedule.title}`,
+                  )}
                   onClick={() =>
                     onAsk(
                       scheduleAskText(
@@ -399,7 +405,7 @@ export function ScheduleRow({
                   }
                 >
                   <Sparkles size={16} aria-hidden="true" />
-                  Ask Nod
+                  {tr('Ask Nod', '询问 Nod')}
                 </Button>
                 <DeletePlan id={schedule.id} title={schedule.title} />
               </div>

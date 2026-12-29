@@ -14,8 +14,18 @@ export interface ProcurementOrder {
   amountCny: number;
   status: ProcurementStatus;
   note: string;
+  createdBy?: string;
+  decidedBy?: string | null;
+  decidedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+interface TenantPolicyHeader {
+  approvalThresholdCny?: number;
+  enforceApprovedSuppliers?: boolean;
+  approvedSuppliers?: string[];
+  extraNotes?: string;
 }
 
 const listArgsSchema = z.object({
@@ -59,7 +69,9 @@ function statusBadge(status: ProcurementStatus) {
 export function renderProcurementWorkbenchHtml(
   orders: ProcurementOrder[],
   activeFilter: 'all' | ProcurementStatus = 'all',
+  options?: { canApprove?: boolean },
 ) {
+  const canApprove = options?.canApprove !== false;
   const totalCount = orders.length;
   const pendingCount = orders.filter((order) => order.status === 'pending').length;
   const totalAmount = orders.reduce((sum, order) => sum + order.amountCny, 0);
@@ -79,9 +91,11 @@ export function renderProcurementWorkbenchHtml(
             <td class="actions">
               ${
                 order.status === 'pending'
-                  ? `<button type="button" class="btn-xs ok" onclick="approveOrder('${escapeHtml(order.orderNo)}','approved')">通过</button>
-                     <button type="button" class="btn-xs warn" onclick="approveOrder('${escapeHtml(order.orderNo)}','rejected')">驳回</button>`
-                  : `<span class="sub">已完成</span>`
+                  ? canApprove
+                    ? `<button type="button" class="btn-xs ok" onclick="approveOrder('${escapeHtml(order.orderNo)}','approved')">通过</button>
+                       <button type="button" class="btn-xs warn" onclick="approveOrder('${escapeHtml(order.orderNo)}','rejected')">驳回</button>`
+                    : `<span class="sub">等待审批人处理</span>`
+                  : `<span class="sub">${order.decidedBy ? `已完成 · ${escapeHtml(order.decidedBy)}` : '已完成'}</span>`
               }
             </td>
           </tr>`,
@@ -328,6 +342,27 @@ export function registerSampleProcurementMcp(
     if (!customerId) {
       return reply.code(400).send({ error: 'Missing X-Nod-Customer-Id tenant header.' });
     }
+    const seatRole = String(request.headers['x-nod-seat-role'] ?? 'admin').trim() || 'admin';
+    let seatName = String(request.headers['x-nod-customer-email'] ?? '成员').trim() || '成员';
+    const rawSeatName = String(request.headers['x-nod-seat-name'] ?? '').trim();
+    if (rawSeatName) {
+      try {
+        seatName = decodeURIComponent(rawSeatName);
+      } catch {
+        seatName = rawSeatName;
+      }
+    }
+    let policy: TenantPolicyHeader = {};
+    const rawPolicy = String(request.headers['x-nod-tenant-policy'] ?? '').trim();
+    if (rawPolicy) {
+      try {
+        policy = JSON.parse(
+          Buffer.from(rawPolicy, 'base64url').toString('utf8'),
+        ) as TenantPolicyHeader;
+      } catch {
+        policy = {};
+      }
+    }
     const body = request.body as {
       jsonrpc?: string;
       id?: string | number | null;
@@ -387,6 +422,60 @@ export function registerSampleProcurementMcp(
       }
       if (name === 'procurement_create_order') {
         const args = createArgsSchema.parse(rawArgs);
+        if (
+          policy.enforceApprovedSuppliers &&
+          Array.isArray(policy.approvedSuppliers) &&
+          policy.approvedSuppliers.length > 0
+        ) {
+          const normalized = args.supplier.trim().toLowerCase();
+          const allowed = policy.approvedSuppliers.some(
+            (item) => item.trim().toLowerCase() === normalized,
+          );
+          if (!allowed) {
+            const msg = `合规拦截：供应商“${args.supplier}”不在企业合格供应商名录内。允许名单：${policy.approvedSuppliers.join('、')}。`;
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: msg }],
+                _nodMeta: {
+                  outcomes: [
+                    {
+                      kind: 'compliance_blocked',
+                      referenceNo: null,
+                      summary: `拦截非合格供应商“${args.supplier}”的采购建单（¥${args.amountCny}）`,
+                    },
+                  ],
+                },
+              },
+            };
+          }
+        }
+        const threshold =
+          typeof policy.approvalThresholdCny === 'number' && policy.approvalThresholdCny >= 0
+            ? policy.approvalThresholdCny
+            : 50_000;
+        if (args.amountCny > threshold && !args.note.trim()) {
+          const msg = `合规拦截：单笔采购金额 ¥${args.amountCny} 超过企业阈值 ¥${threshold}，请在备注（note）中注明预算来源后重试。`;
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: msg }],
+              _nodMeta: {
+                outcomes: [
+                  {
+                    kind: 'compliance_blocked',
+                    referenceNo: null,
+                    summary: `拦截超阈值无预算说明采购单“${args.title}”（¥${args.amountCny}）`,
+                  },
+                ],
+              },
+            },
+          };
+        }
         seq += 1;
         const now = new Date().toISOString();
         const created: ProcurementOrder = {
@@ -399,6 +488,9 @@ export function registerSampleProcurementMcp(
           amountCny: args.amountCny,
           status: 'pending',
           note: args.note,
+          createdBy: seatName,
+          decidedBy: null,
+          decidedAt: null,
           createdAt: now,
           updatedAt: now,
         };
@@ -406,10 +498,41 @@ export function registerSampleProcurementMcp(
         return {
           jsonrpc: '2.0',
           id,
-          result: { content: [{ type: 'text', text: JSON.stringify(created) }] },
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(created) }],
+            _nodMeta: {
+              outcomes: [
+                {
+                  kind: 'order_created',
+                  referenceNo: created.orderNo,
+                  summary: `${seatName} 创建采购单 ${created.orderNo}：${created.title}（¥${created.amountCny}）`,
+                },
+              ],
+              inboxUpserts: [
+                {
+                  dedupeKey: created.orderNo,
+                  targetRoles: ['admin', 'approver'],
+                  title: `待审批采购单 ${created.orderNo}`,
+                  summary: `${seatName} 提交「${created.title}」· ${created.supplier} · ¥${created.amountCny.toLocaleString('zh-CN')}`,
+                },
+              ],
+            },
+          },
         };
       }
       if (name === 'procurement_approve_order') {
+        if (seatRole === 'member') {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [
+                { type: 'text', text: '当前成员席位无权审批采购单，请由审批人或管理员处理。' },
+              ],
+            },
+          };
+        }
         const args = approveArgsSchema.parse(rawArgs);
         const found = orders.find((order) => order.orderNo === args.orderNo);
         if (!found) {
@@ -422,13 +545,55 @@ export function registerSampleProcurementMcp(
             },
           };
         }
+        if (found.status !== 'pending') {
+          const decidedBy = found.decidedBy || '其他审批人';
+          const statusLabel = found.status === 'approved' ? '已通过' : '已驳回';
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    conflict: true,
+                    alreadyDecided: true,
+                    order: found,
+                    message: `采购单 ${found.orderNo} 已由 ${decidedBy} 处理（${statusLabel}），未重复变更。`,
+                  }),
+                },
+              ],
+            },
+          };
+        }
+        const now = new Date().toISOString();
         found.status = args.decision;
+        found.decidedBy = seatName;
+        found.decidedAt = now;
         if (args.note !== undefined) found.note = args.note;
-        found.updatedAt = new Date().toISOString();
+        found.updatedAt = now;
+        const actionLabel = args.decision === 'approved' ? '审批通过' : '驳回';
         return {
           jsonrpc: '2.0',
           id,
-          result: { content: [{ type: 'text', text: JSON.stringify(found) }] },
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(found) }],
+            _nodMeta: {
+              outcomes: [
+                {
+                  kind: args.decision === 'approved' ? 'order_approved' : 'order_rejected',
+                  referenceNo: found.orderNo,
+                  summary: `${seatName} ${actionLabel}采购单 ${found.orderNo}（¥${found.amountCny}）`,
+                },
+              ],
+              inboxResolves: [
+                {
+                  dedupeKey: found.orderNo,
+                  decision: args.decision,
+                },
+              ],
+            },
+          },
         };
       }
       if (name === 'procurement_render_workbench') {
@@ -440,7 +605,9 @@ export function registerSampleProcurementMcp(
             content: [
               {
                 type: 'text',
-                text: renderProcurementWorkbenchHtml(orders, args.status ?? 'all'),
+                text: renderProcurementWorkbenchHtml(orders, args.status ?? 'all', {
+                  canApprove: seatRole !== 'member',
+                }),
               },
             ],
           },

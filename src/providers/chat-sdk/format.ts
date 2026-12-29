@@ -15,6 +15,7 @@ interface Syntax {
   bullet: string;
   number(value: number): string;
   quote: string;
+  heading?(value: string): string;
   literal: RegExp;
 }
 
@@ -45,6 +46,24 @@ const whatsapp: Syntax = {
   number: (value) => `${value}.`,
   quote: '> ',
   literal: /(?<![\p{L}\p{N}])([*_~])(?=\S)[^\n`]*?(?<=\S)\1(?![\p{L}\p{N}])/gu,
+};
+
+const wechat: Syntax = {
+  text: (value) => value,
+  code: (value) => value,
+  block: (value) => `───\n${value}\n───`,
+  link: (label, url) => `${label} (${url})`,
+  bold: '',
+  italic: '',
+  strike: '',
+  bullet: '•',
+  number: (value) => `${value}.`,
+  quote: '> ',
+  heading: (value) => {
+    const core = value.trim();
+    return core ? `【${core}】` : '';
+  },
+  literal: /(?!)/g,
 };
 
 function plain(node: Node): string {
@@ -129,7 +148,9 @@ function render(root: Root, syntax: Syntax, source?: string) {
       case 'paragraph':
         return inline(node.children, none);
       case 'heading':
-        return mark(syntax.bold, node, none);
+        return syntax.heading
+          ? syntax.heading(inline(node.children, none))
+          : mark(syntax.bold, node, none);
       case 'thematicBreak':
         return syntax.text('———');
       case 'code':
@@ -200,4 +221,8 @@ export function telegramText(markdown: string | Root) {
 
 export function whatsappText(markdown: string) {
   return render(parseMarkdown(markdown), whatsapp, markdown);
+}
+
+export function wechatText(markdown: string) {
+  return render(parseMarkdown(markdown), wechat, markdown);
 }

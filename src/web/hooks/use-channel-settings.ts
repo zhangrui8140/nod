@@ -25,9 +25,11 @@ export function telegramState(setup: ChannelSetupSummary | undefined) {
 export function useChannelSettings({
   watchTelegram,
   watchWhatsApp = false,
+  watchWeChat = false,
 }: {
   watchTelegram: boolean;
   watchWhatsApp?: boolean;
+  watchWeChat?: boolean;
 }) {
   const [data, setData] = useState<ChannelResponse | null>(null);
   const [settings, setSettings] = useState<ChannelSettings | null>(null);
@@ -40,9 +42,11 @@ export function useChannelSettings({
   const action = useRef<AbortController | null>(null);
   const telegram = settings?.channels.find((item) => item.provider === 'telegram');
   const whatsapp = settings?.channels.find((item) => item.provider === 'whatsapp');
+  const wechat = settings?.channels.find((item) => item.provider === 'wechat');
   const waiting =
     (watchTelegram && telegramState(telegram).waiting) ||
-    (watchWhatsApp && whatsapp?.enabled && whatsapp.mode === 'linked');
+    (watchWhatsApp && whatsapp?.enabled && whatsapp.mode === 'linked') ||
+    (watchWeChat && wechat?.enabled && wechat.mode === 'linked');
   const enabled = settings?.channels.some((channel) => channel.enabled);
 
   async function load() {
@@ -205,6 +209,20 @@ export function useChannelSettings({
     return Boolean(result);
   }
 
+  async function setDirectAssistant(provider: ChannelProvider, botId: string | null) {
+    setError('');
+    const result = await perform(
+      `/api/channel-settings/${provider}/assistant`,
+      { method: 'PATCH', body: JSON.stringify({ botId }) },
+      async (message, signal) => {
+        await load();
+        if (!signal.aborted) setError(message);
+      },
+    );
+    if (result) void load();
+    return Boolean(result);
+  }
+
   return {
     data,
     settings,
@@ -221,5 +239,6 @@ export function useChannelSettings({
     pairingLink,
     remove,
     reconnect,
+    setDirectAssistant,
   };
 }

@@ -40,6 +40,7 @@ import type { Pool, PoolClient } from 'pg';
 import { cancellationTransaction, pool, poolSize } from './db.ts';
 import { afterCommit, afterRollback, transaction } from './transaction.ts';
 import { fileBytes } from '../shared/files.ts';
+import type { OfficeDocuments } from '../ports/office.ts';
 import {
   laterSupersedingTurnSql,
   turnChainSql,
@@ -342,6 +343,7 @@ export interface ThreadDependencies {
   ) => Promise<string>;
   consumers?: WorkConsumers;
   artifacts?: ArtifactService;
+  office?: OfficeDocuments;
   writeArtifact?: (
     threadId: string,
     path: string,
@@ -2615,9 +2617,9 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     ...work,
     ...(dependencies.taskClassification ? { task_taxonomy_version: 1 as const } : {}),
     source: turn.source as TurnSource,
-    channel: (['web', 'telegram', 'whatsapp'].includes(providerChannel)
+    channel: (['web', 'telegram', 'whatsapp', 'wechat'].includes(providerChannel)
       ? providerChannel
-      : 'other') as 'web' | 'telegram' | 'whatsapp' | 'other',
+      : 'other') as 'web' | 'telegram' | 'whatsapp' | 'wechat' | 'other',
     background: Boolean(turn.background),
     chat: (turn.bot_id ? 'bot' : 'nod') as 'nod' | 'bot',
     ...model,
@@ -3530,6 +3532,34 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         const audio = await fenced(() => dependencies.speech.synthesize(text, signal))();
         return attach(audio.bytes, audio.fileName, audio.mimeType);
       },
+      readOfficeAttachment: async (file, requestSignal) => {
+        if (
+          !dependencies.office ||
+          !dependencies.office.isSupportedOfficeFile(file.name, file.mimeType)
+        ) {
+          return null;
+        }
+        const operation = AbortSignal.any([signal, requestSignal]);
+        operation.throwIfAborted();
+        await ensureCurrent();
+        const stored = (
+          await pool.query<{ size: number }>(
+            `SELECT a.size FROM artifacts a WHERE a.id=$1 AND a.owner_id=$2 AND a.deleting_at IS NULL
+             AND EXISTS (SELECT 1 FROM messages m WHERE m.owner_id=$2 AND m.thread_id=$3
+               AND m.attachments @> jsonb_build_array(jsonb_build_object('id',a.id::text)))`,
+            [file.id, ownerId, threadId],
+          )
+        ).rows[0];
+        if (!stored || stored.size > 16 * 1024 * 1024) return null;
+        const bytes = await artifacts.readArtifact(file.id);
+        operation.throwIfAborted();
+        await ensureCurrent();
+        return dependencies.office.parseDocument({
+          name: file.name,
+          mimeType: file.mimeType,
+          bytes,
+        });
+      },
       publish: async (path, name, target) => {
         const read = dependencies.readArtifact;
         if (!read) throw new Error('Workspace file delivery is unavailable.');
@@ -3541,6 +3571,71 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         );
         const artifact = await current(async (client) => {
           const plan = await artifacts.planArtifact(threadId, resolved, bytes, client, target);
+          return (
+            plan.existing ??
+            artifacts.storeArtifact(
+              bytes,
+              resolved.fileName,
+              resolved.mimeType,
+              threadId,
+              client,
+              undefined,
+              false,
+              plan.version,
+            )
+          );
+        });
+        published.set(resolved.sourcePath, artifact);
+        shared.push(artifact);
+        return artifact;
+      },
+      publishGenerated: async (input) => {
+        const cleanName = basename(input.name.trim());
+        if (
+          !cleanName ||
+          cleanName !== input.name.trim() ||
+          !/^[^/\\\0]{1,120}\.(xlsx|csv|html|md|json|txt)$/i.test(cleanName)
+        ) {
+          throw new Error(
+            'Generated file name must be a plain basename ending in .xlsx, .csv, .html, .md, .json, or .txt.',
+          );
+        }
+        let bytes: Buffer;
+        if (input.sheets?.length) {
+          if (!dependencies.office) {
+            throw new Error('Spreadsheet generation is unavailable.');
+          }
+          if (!/\.(xlsx|csv)$/i.test(cleanName)) {
+            throw new Error('Structured sheets require a .xlsx or .csv file name.');
+          }
+          const format = /\.csv$/i.test(cleanName) ? 'csv' : 'xlsx';
+          bytes = Buffer.from(
+            await dependencies.office.buildSpreadsheet({ format, sheets: input.sheets }),
+          );
+        } else {
+          if (typeof input.content !== 'string' || !input.content.length) {
+            throw new Error('Provide either content or sheets to share a generated file.');
+          }
+          if (Buffer.byteLength(input.content, 'utf8') > 512 * 1024) {
+            throw new Error('Generated text content must be at most 512 KB.');
+          }
+          bytes = Buffer.from(input.content, 'utf8');
+        }
+        const resolved = artifacts.resolvePublication(
+          threadId,
+          `/workspace/${threadId}/${cleanName}`,
+          cleanName,
+          input.artifact,
+        );
+        await ensureCurrent();
+        const artifact = await current(async (client) => {
+          const plan = await artifacts.planArtifact(
+            threadId,
+            resolved,
+            bytes,
+            client,
+            input.artifact,
+          );
           return (
             plan.existing ??
             artifacts.storeArtifact(

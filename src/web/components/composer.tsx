@@ -41,6 +41,7 @@ import {
 } from '../lib/composer-markdown';
 import { EditorFormatting } from './formatting';
 import { Button, Notice } from './ui';
+import { useLanguage } from '../hooks/use-language';
 import type { ImagePreview } from './attachment-images';
 import { FileGlyph } from './attachment-glyph';
 import { attachmentKind, fileSize, localPreviewable } from '../lib/attachment-kind';
@@ -213,9 +214,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     submit: () => {},
     upload: (_files: File[], _method: 'paste') => {},
   });
+  const { tr } = useLanguage();
   const placeholder = busy
-    ? `Send another message to ${name}…`
-    : (emptyPlaceholder ?? `Message ${name}…`);
+    ? tr(`Send another message to ${name}…`, `继续给 ${name} 发消息…`)
+    : (emptyPlaceholder ?? tr(`Message ${name}…`, `给 ${name} 发消息…`));
   const touch = useSyncExternalStore(subscribeTouchKeyboard, touchKeyboard, () => false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const starting = useRef<ReturnType<typeof takeOpening>>(undefined);
@@ -1261,7 +1263,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               tabIndex={-1}
               multiple
               className="sr-only"
-              aria-label="Choose files"
+              aria-label={tr('Choose files', '选择文件')}
               onChange={(event) => void upload(Array.from(event.target.files ?? []), 'picker')}
             />
           </div>
@@ -1271,8 +1273,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="Attach files"
-                title="Attach files or paste an image"
+                aria-label={tr('Attach files', '添加附件')}
+                title={tr('Attach files or paste an image', '添加附件或粘贴图片')}
                 shortcut={shortcutLabel('u', mac)}
                 aria-keyshortcuts={mac ? 'Meta+U' : 'Control+U'}
                 onClick={() => fileInput.current?.click()}
@@ -1371,8 +1373,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   variant="ghost"
                   size="icon"
                   className="stop-button"
-                  aria-label="Stop all work"
-                  title="Stop all work"
+                  aria-label={tr('Stop all work', '停止所有任务')}
+                  title={tr('Stop all work', '停止所有任务')}
                   disabled={stopping}
                   onClick={onStop}
                 >

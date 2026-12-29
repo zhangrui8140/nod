@@ -437,7 +437,7 @@ export interface Preferences {
   proactivePaused: boolean;
   localFilesEnabled: boolean;
 }
-export type ChannelProvider = 'telegram' | 'whatsapp';
+export type ChannelProvider = 'telegram' | 'whatsapp' | 'wechat';
 export interface ChannelLinkStatus {
   pairingId?: string;
   state:
@@ -456,6 +456,11 @@ export interface ChannelLinkStatus {
   accountName?: string;
   error?: string;
 }
+export interface ChannelAssistantOption {
+  id: string;
+  name: string;
+  managed: boolean;
+}
 export interface ChannelSetupSummary {
   provider: ChannelProvider;
   enabled: boolean;
@@ -470,6 +475,7 @@ export interface ChannelSetupSummary {
   pairedUsername?: string;
   allowedUserId?: string;
   pairingExpiresAt?: string;
+  directBotId?: string | null;
 }
 export interface PaymentRequest {
   origin: string;

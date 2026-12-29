@@ -4,6 +4,7 @@ import { access, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/pro
 import { dirname, isAbsolute, resolve } from 'node:path';
 
 const preferenceFields = ['launchAtLogin', 'notifications'];
+const languagePreferences = ['system', 'en', 'zh-CN'];
 const onboardingPreferenceSteps = ['notifications', 'launchAtLogin', 'complete'];
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -125,6 +126,7 @@ export function createSettingsStore(path, encryption, platform = process.platfor
       if (
         ![1, 2].includes(value.version) ||
         !['system', 'light', 'dark'].includes(value.theme) ||
+        (value.language !== undefined && !languagePreferences.includes(value.language)) ||
         preferenceFields.some((field) => typeof value[field] !== 'boolean') ||
         (value.notificationSound !== undefined && typeof value.notificationSound !== 'boolean') ||
         (value.version === 1
@@ -266,6 +268,7 @@ export function createSettingsStore(path, encryption, platform = process.platfor
       notificationSound: value.notificationSound === true,
       keepAwake: value.keepAwake ?? true,
       theme: value.theme,
+      language: value.language ?? 'system',
       zoomFactor: value.zoomFactor ?? 1,
       ...(value.serverUrl ? { serverUrl: value.serverUrl } : {}),
       ...(value.welcome ? { welcome: { ...value.welcome } } : {}),
@@ -343,6 +346,7 @@ export function createSettingsStore(path, encryption, platform = process.platfor
             (key) =>
               ![
                 'theme',
+                'language',
                 'zoomFactor',
                 'computerDirectory',
                 ...preferenceFields,
@@ -363,6 +367,11 @@ export function createSettingsStore(path, encryption, platform = process.platfor
           if (!['system', 'light', 'dark'].includes(input.theme))
             throw new Error('Choose a supported appearance.');
           value.theme = input.theme;
+        }
+        if (input.language !== undefined) {
+          if (!languagePreferences.includes(input.language))
+            throw new Error('Choose a supported language.');
+          value.language = input.language;
         }
         if (input.zoomFactor !== undefined) {
           if (!Number.isFinite(input.zoomFactor) || input.zoomFactor < 0.25 || input.zoomFactor > 5)

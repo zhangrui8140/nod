@@ -763,7 +763,7 @@ export const toolDefinitions = {
   ),
   files: defineTool(
     'files',
-    "Work with files on the owner's computer, in their home folder and drives. Hidden files, secrets such as keys and password exports, Library and AppData, and folders the owner keeps Nod out of are refused. Use absolute paths; ~ is the home folder. If local file access is off, a file call asks the owner to turn it on in chat. Approval changes only that setting; then call files again for the requested work. Do not ask separately or send the owner to Settings. list {path} lists a folder, newest first; read {path} reads up to 256 KB of a text file; import {path} copies a file of up to 90 MB, such as a PDF, into the workspace; to show the owner a file, import it, then share_file {path: its workspaceFile, name: its name}; create_folder {path}; move {moves:[{from,to}]} moves or renames up to 200 items and never overwrites; trash {paths} moves up to 200 items to the Trash; write {path,text,overwrite?} writes a text file of up to 1 MB; edit {path,edits:[{oldText,newText}]} replaces text that appears exactly once; export {file,path,overwrite?} copies a workspace file {workspaceFile,mimeType,name?} to the computer. Replaced versions go to the Trash. keep_out {path} adds a folder the owner tells you never to touch; only the owner can remove it again, in Settings.",
+    "Work with files on the owner's computer, in their home folder and drives. Hidden files, secrets such as keys and password exports, Library and AppData, and folders the owner keeps Nod out of are refused. Use absolute paths; ~ is the home folder. If local file access is off, a file call asks the owner to turn it on in chat. Approval changes only that setting; then call files again for the requested work. Do not ask separately or send the owner to Settings. list {path} lists a folder, newest first; read {path,sheet?,maxRows?,maxPages?} reads up to 256 KB of a text file or parses local XLSX/CSV/PDF/DOCX documents natively up to 16 MB; import {path} copies a file of up to 90 MB, such as a PDF, into the workspace; to show the owner a file, import it, then share_file {path: its workspaceFile, name: its name}; create_folder {path}; move {moves:[{from,to}]} moves or renames up to 200 items and never overwrites; trash {paths} moves up to 200 items to the Trash; write {path,text,overwrite?} writes a text file of up to 1 MB; write_spreadsheet {path,sheets:[{name?,columns?,rows}],overwrite?} generates an .xlsx or .csv file natively without Docker; edit {path,edits:[{oldText,newText}]} replaces text that appears exactly once; export {file,path,overwrite?} copies a workspace file {workspaceFile,mimeType,name?} to the computer. Replaced versions go to the Trash. keep_out {path} adds a folder the owner tells you never to touch; only the owner can remove it again, in Settings.",
     Type.Object({
       action: literals([
         'list',
@@ -773,11 +773,29 @@ export const toolDefinitions = {
         'move',
         'trash',
         'write',
+        'write_spreadsheet',
         'edit',
         'export',
         'keep_out',
       ]),
       path: Type.Optional(Type.String()),
+      sheet: Type.Optional(Type.String()),
+      maxRows: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })),
+      maxPages: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+      sheets: Type.Optional(
+        Type.Array(
+          Type.Object(
+            {
+              name: Type.Optional(Type.String()),
+              columns: Type.Optional(Type.Array(Type.String())),
+              rows: Type.Array(
+                Type.Array(Type.Union([Type.String(), Type.Number(), Type.Boolean(), Type.Null()])),
+              ),
+            },
+            { additionalProperties: false },
+          ),
+        ),
+      ),
       moves: Type.Optional(
         Type.Array(
           Type.Object({ from: Type.String(), to: Type.String() }, { additionalProperties: false }),
@@ -887,7 +905,7 @@ export const toolDefinitions = {
   ),
   nod: defineTool(
     'nod',
-    "Nod's own docs, schedules, models, usage, chat apps, limits, prepared work and bug reports. Read current values before a change. Change only the requested fields.\ndocs_search {query} searches Nod's shipped documentation with English keywords and returns sections with source links; docs_read {id,offset?} reads one, following nextOffset. Docs describe the shipped build, not live settings.\nprepared_list {id?|query?} reads complete prepared work and sources; {} lists it. Read before acting and show its draft when asked. prepared_update {id,action,minutes?} records an owner request to snooze, handle, dismiss, or give useful/not_useful feedback.\nmodels_get {} lists models with prices per 1M tokens, the light model, and which work uses its own model. model_select {scope?,id?,connectionId,modelId,effort?} or {scope,id?,use} chooses the model for the next turn of that work: scope chat (default; when the owner talks to you), schedules (schedules and the work you start on your own share one model), or one schedule or task with id. use:light picks the light model of that connection for schedules; use:same returns the work to its default. Change a model only when the owner asks; the result has its 30-day cost effect. Model connections need private Settings sign-in.\nschedule_list {botId?} reads current schedules; use it before saying none is active or will act on a file. schedule_create {title,prompt,timeZone,kind:once|recurring,cron?,runAt?,botId?,baselineObservation?,watch?,model?}: recurring needs a five-field cron, once a future runAt with offset; baselineObservation is {status:verified,sourceUrl,value,summary}; watch lists manage_apps connectionIds whose changes alone make a run useful; model {connectionId,modelId,effort} only when the owner asks for one. schedule_update {id,...changed fields,enabled?,watch?|null}. schedule_pause {id} disables a schedule without deleting it. After pausing a schedule that was active, Scheduled labels it Paused and it can be resumed; a completed one-time schedule retains its last-run status. schedule_record_observation {status,sourceUrl,value,summary} records a scheduled check; value is null when unavailable.\nusage_get {} reads spend and recent activity; planUsd is ChatGPT plan usage at API prices, not charged; unpriced usage has no price in Nod and is not counted. usage_get {from,to?} (YYYY-MM-DD, owner time, to defaults to from) lists what Nod did on those days: each request or run with its actions in apps, websites, local files and Nod settings, the owner words that allowed each, and sign-ins and card submissions. Answer what you did only from this list; complete false means it was cut, so narrow the days. channels_get {} reads Telegram and WhatsApp: whether each is connected, its error, and when the owner last wrote from it. Read it before saying a chat app works or doesn't. limits_update {monthlyUsd?,taskUsd?,preparationUsd?} changes requested limits; values are at least 1 USD. Only monthlyUsd and taskUsd accept null to remove the limit.\nbug_report_draft {summary} shows the owner a bug report for the Nod team with a Send report button: write what they were doing, what went wrong and any error, in their language, without secrets. bug_report_send {} sends the draft the owner replied to, or the latest unsent one, as text only, and only after they reply to send it.",
+    "Nod's own docs, schedules, models, usage, chat apps, limits, prepared work and bug reports. Read current values before a change. Change only the requested fields.\ndocs_search {query} searches Nod's shipped documentation with English keywords and returns sections with source links; docs_read {id,offset?} reads one, following nextOffset. Docs describe the shipped build, not live settings.\nprepared_list {id?|query?} reads complete prepared work and sources; {} lists it. Read before acting and show its draft when asked. prepared_update {id,action,minutes?} records an owner request to snooze, handle, dismiss, or give useful/not_useful feedback.\nmodels_get {} lists models with prices per 1M tokens, the light model, and which work uses its own model. model_select {scope?,id?,connectionId,modelId,effort?} or {scope,id?,use} chooses the model for the next turn of that work: scope chat (default; when the owner talks to you), schedules (schedules and the work you start on your own share one model), or one schedule or task with id. use:light picks the light model of that connection for schedules; use:same returns the work to its default. Change a model only when the owner asks; the result has its 30-day cost effect. Model connections need private Settings sign-in.\nschedule_list {botId?} reads current schedules; use it before saying none is active or will act on a file. schedule_create {title,prompt,timeZone,kind:once|recurring,cron?,runAt?,botId?,baselineObservation?,watch?,model?}: recurring needs a five-field cron, once a future runAt with offset; baselineObservation is {status:verified,sourceUrl,value,summary}; watch lists manage_apps connectionIds whose changes alone make a run useful; model {connectionId,modelId,effort} only when the owner asks for one. schedule_update {id,...changed fields,enabled?,watch?|null}. schedule_pause {id} disables a schedule without deleting it. After pausing a schedule that was active, Scheduled labels it Paused and it can be resumed; a completed one-time schedule retains its last-run status. schedule_record_observation {status,sourceUrl,value,summary} records a scheduled check; value is null when unavailable.\nusage_get {} reads spend and recent activity; planUsd is ChatGPT plan usage at API prices, not charged; unpriced usage has no price in Nod and is not counted. usage_get {from,to?} (YYYY-MM-DD, owner time, to defaults to from) lists what Nod did on those days: each request or run with its actions in apps, websites, local files and Nod settings, the owner words that allowed each, and sign-ins and card submissions. Answer what you did only from this list; complete false means it was cut, so narrow the days. channels_get {} reads Telegram, WhatsApp and WeChat: whether each is connected, its error, and when the owner last wrote from it. Read it before saying a chat app works or doesn't. limits_update {monthlyUsd?,taskUsd?,preparationUsd?} changes requested limits; values are at least 1 USD. Only monthlyUsd and taskUsd accept null to remove the limit.\nbug_report_draft {summary} shows the owner a bug report for the Nod team with a Send report button: write what they were doing, what went wrong and any error, in their language, without secrets. bug_report_send {} sends the draft the owner replied to, or the latest unsent one, as text only, and only after they reply to send it.",
     Type.Object({
       action: literals(nodActions),
       args: Type.Record(Type.String(), Type.Unknown()),
@@ -1029,10 +1047,25 @@ export const toolDefinitions = {
   ),
   share_file: defineTool(
     'share_file',
-    'Attach a workspace file to your next reply, or deliver it on its own. Prefer Markdown via share_file for reusable reports, guides or playbooks. Check first and share each result once. Every shared file is kept in Artifacts, except contact cards (.vcf) and location.json. Sharing a file again from the same path after its content changed saves a new version of the same entry; the result gives version {id,version,type}. To update an existing artifact from a file at another path, pass its version UUID as artifact; omit artifact when sharing a new file or same-path update (never pass a file path or filename in artifact).',
+    'Attach a workspace file to your next reply, or generate and deliver a file natively without Docker by passing name plus either sheets (for .xlsx/.csv) or content (for .html/.md/.json/.txt). Prefer Markdown via share_file for reusable reports, guides or playbooks. Check first and share each result once. Every shared file is kept in Artifacts, except contact cards (.vcf) and location.json. Sharing a file again from the same path after its content changed saves a new version of the same entry; the result gives version {id,version,type}. To update an existing artifact from a file at another path, pass its version UUID as artifact; omit artifact when sharing a new file or same-path update (never pass a file path or filename in artifact).',
     Type.Object({
-      path: Type.String(),
+      path: Type.Optional(Type.String()),
       name: Type.Optional(Type.String()),
+      content: Type.Optional(Type.String()),
+      sheets: Type.Optional(
+        Type.Array(
+          Type.Object(
+            {
+              name: Type.Optional(Type.String()),
+              columns: Type.Optional(Type.Array(Type.String())),
+              rows: Type.Array(
+                Type.Array(Type.Union([Type.String(), Type.Number(), Type.Boolean(), Type.Null()])),
+              ),
+            },
+            { additionalProperties: false },
+          ),
+        ),
+      ),
       artifact: Type.Optional(
         Type.String({
           pattern: uuid.pattern,
@@ -2027,7 +2060,21 @@ export function nodTools(
         };
       return result;
     }),
-    bind(toolDefinitions.share_file, (p) => context.publish(p.path, p.name, p.artifact)),
+    bind(toolDefinitions.share_file, (p) => {
+      if (p.path) return context.publish(p.path, p.name, p.artifact);
+      if (p.name && (p.sheets?.length || p.content !== undefined)) {
+        if (!context.publishGenerated) {
+          throw new Error('Generated file delivery is unavailable in this runtime.');
+        }
+        return context.publishGenerated({
+          name: p.name,
+          content: p.content,
+          sheets: p.sheets,
+          artifact: p.artifact,
+        });
+      }
+      throw new Error('Provide path, or name with sheets or content.');
+    }),
     bind(toolDefinitions.create_audio, async (p) => {
       if (!context.createAudio)
         throw new Error('Audio generation is not available in this runtime.');

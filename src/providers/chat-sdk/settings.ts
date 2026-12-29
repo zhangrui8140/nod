@@ -183,6 +183,22 @@ export function createChatSdkSetupVerifier(
             },
           };
         }
+        if (provider === 'wechat') {
+          const parsedWeChat = z
+            .object({
+              mode: z.literal('linked'),
+            })
+            .strict()
+            .safeParse(input);
+          if (!parsedWeChat.success) throw new ChannelSetupFailure('invalid_input');
+          return {
+            environment: {
+              WECHAT_ENABLED: 'true',
+              WECHAT_MODE: 'linked',
+            },
+            summary: { provider, enabled: true, mode: 'linked' },
+          };
+        }
         const linked = z
           .object({ mode: z.literal('linked'), policyConfirmed: z.literal(true) })
           .strict()

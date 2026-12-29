@@ -1,35 +1,35 @@
 ---
-title: Telegram and WhatsApp
-description: Chat with Nod from Telegram or WhatsApp, set up each channel, and finish private steps such as sign-in and payments in the Nod app.
+title: Telegram, WhatsApp and WeChat
+description: Chat with Nod from Telegram, WhatsApp or WeChat, set up each channel, and finish private steps such as sign-in and payments in the Nod app.
 sidebar:
   order: 7
 ---
 
 import { Steps, TabItem, Tabs } from '@astrojs/starlight/components';
 
-You can chat with Nod from Telegram or WhatsApp. It's the same conversation, memory and tasks as in the Nod app.
+You can chat with Nod from Telegram, WhatsApp or WeChat. It's the same conversation, memory and tasks as in the Nod app.
 
 With the desktop app's local assistant, channels reply only while Nod is on, on an awake computer with an internet connection and the channel connected. Closing the window keeps Nod on. While a channel is connected and the computer is plugged in, [Keep this computer awake when plugged in](/get-started/install-desktop/#keep-your-computer-awake) stops it from sleeping when it's left idle. Turning off Nod or sleeping the computer stops live replies. Messages sent while Nod is stopped may arrive after it restarts and reconnects, but Nod does not read old WhatsApp history. If no reply appears, send the message again.
 
 With a [self-hosted server](/deploy/self-host/), channels stay connected while the server runs. You can close the web or desktop app.
 
-If the desktop app runs Nod, quitting it stops Telegram and WhatsApp replies. The computer must stay awake. Reconnect cannot receive messages while Nod is stopped.
+If the desktop app runs Nod, quitting it stops Telegram, WhatsApp and WeChat replies. The computer must stay awake. Reconnect cannot receive messages while Nod is stopped.
 
-Nod replies in the app you wrote from. Schedule results, nudges and other messages Nod starts on its own also go to the chat app you used last, Telegram or WhatsApp, if you've written from one. Pressing **Start** in Telegram, or sending the message that links another phone to WhatsApp, counts as writing from it. Everything also shows in the chat in the Nod app.
+Nod replies in the app you wrote from. Schedule results, nudges and other messages Nod starts on its own also go to the chat app you used last—Telegram, WhatsApp or WeChat—if you've written from one. Pressing **Start** in Telegram, or sending the message that links another phone to WhatsApp, counts as writing from it. Everything also shows in the chat in the Nod app.
 
-Until you connect a channel, Nod offers one when you save a new schedule: **Telegram** or **WhatsApp** opens its setup here, and **Not now** stops the offer for good. See [Get results on your phone](/use/schedules/#get-results-on-your-phone).
+Until you connect a channel, Nod offers one when you save a new schedule: **Telegram**, **WhatsApp** or **WeChat** opens its setup here, and **Not now** stops the offer for good. See [Get results on your phone](/use/schedules/#get-results-on-your-phone).
 
 Nod uses your conversation language for pairing notices and private-step guidance. Its model writes the message; the server adds permitted file links and keeps private sign-in and payment links out of chat apps. If an attachment cannot be read, its caption still helps set the recovery message’s language; the failed attachment does not start a task.
 
 ## Before you start
 
-|                     | Telegram                                | WhatsApp with a QR code                            |
-| ------------------- | --------------------------------------- | -------------------------------------------------- |
-| You need            | A Telegram bot, made with BotFather     | A registered WhatsApp account                      |
-| Works on a laptop   | Yes                                     | Yes                                                |
-| Who can message Nod | The Telegram account that pressed Start | Message yourself, and a phone you link with a code |
-| Files from Nod      | Images, documents, video and audio      | Images, documents, video and audio                 |
-| When Nod can write  | While Nod runs                          | While Nod runs and WhatsApp is connected           |
+|                     | Telegram                                | WhatsApp with a QR code                            | WeChat with a QR code                                             |
+| ------------------- | --------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------- |
+| You need            | A Telegram bot, made with BotFather     | A registered WhatsApp account                      | A personal WeChat account                                         |
+| Works on a laptop   | Yes                                     | Yes                                                | Yes                                                               |
+| Who can message Nod | The Telegram account that pressed Start | Message yourself, and a phone you link with a code | The WeChat account that confirmed the QR code                     |
+| Files from Nod      | Images, documents, video and audio      | Images, documents, video and audio                 | Images, video and files                                           |
+| When Nod can write  | While Nod runs                          | While Nod runs and WhatsApp is connected           | While Nod runs, WeChat is connected, and a chat context is active |
 
 The QR connection does not need a Meta developer account, an API token, or a public callback address. It uses Baileys, an unofficial WhatsApp client, so there's a small risk of account restrictions, and a WhatsApp update can break the connection for a while. Nod only messages you. A separate bot number keeps your own chats safe. Check the WhatsApp terms before you connect.
 
@@ -37,7 +37,7 @@ Replies keep their bold text, lists, links, quotes, and code. A table arrives as
 
 ## Set up a channel
 
-Open **Channels** in the sidebar, then select **Connect** on Telegram or WhatsApp. Nod checks your details before it saves them, and keeps them encrypted, outside the chat.
+Open **Channels** in the sidebar, then select **Connect** on Telegram, WhatsApp or WeChat. Nod checks your details before it saves them, and keeps them encrypted, outside the chat.
 
 If Telegram or the WhatsApp Cloud API rejects setup, Nod shows the service's HTTP status and reason. If Nod can't reach the service, it says so, and names the network error when it recognizes one, such as `ECONNREFUSED` or a timeout after 15 seconds. Submitted tokens and secrets are replaced with `[redacted]`. If webhook registration fails after setup was saved, the error also states that message delivery is unconfirmed.
 
@@ -96,12 +96,34 @@ Cloud API mode needs a [self-hosted server](/deploy/self-host/) with public HTTP
 </details>
 
 </TabItem>
+<TabItem label="WeChat">
+
+Nod connects to personal WeChat over the iLink bot long-polling protocol without a public callback URL.
+
+<Steps>
+
+1. Read how the link works and select **Show QR code**.
+2. Open WeChat on your phone, tap **+** → **Scan**, and scan the QR code shown in Nod.
+3. Confirm the connection on your phone. The panel turns green when WeChat accepts the link.
+4. Open your linked WeChat bot chat and send a message to Nod.
+
+</Steps>
+
+Nod accepts messages only from the WeChat account that confirmed the QR code (or `WECHAT_ALLOWED_USER_ID` when configured through the environment) and ignores bot echoes and duplicate deliveries.
+
+WeChat requires the `context_token` from your latest message to deliver replies. When no valid `context_token` is available, replies stay queued and deliver automatically in order after your next WeChat message. Shared link and article cards are read with their title, summary, and URL. Media files are encrypted with AES-128-ECB before uploading to or after downloading from the WeChat CDN.
+
+Nod saves the WeChat bot token, sync cursor and latest reply context encrypted in its database. Closing the panel before confirming cancels setup. Select **Disconnect** to remove the saved session, or **Start again** if WeChat signs out the bot session.
+
+In **Manage WeChat**, you can pick a default assistant so WeChat messages share the same conversation as that assistant's tab in Nod, or send `/switch` in WeChat to switch at any time (`/switch nod` returns to the main coordinator). Interactive HTML workbenches stay in the Nod app drawer instead of being sent to messaging channels as `.html` file attachments.
+
+</TabItem>
 </Tabs>
 
 <details>
 <summary>Configure channels in .env instead</summary>
 
-On a source install or self-hosted server, set the `TELEGRAM_*` or `WHATSAPP_*` values in [Configuration](/deploy/configuration/#channels), then [apply the configuration](/deploy/configuration/#apply-configuration-changes). Any nonempty value makes that channel server-managed. The **Channels** page cannot edit or remove its configuration, and Telegram pairing is unavailable. A managed WhatsApp QR connection still lets you scan or renew its QR code.
+On a source install or self-hosted server, set the `TELEGRAM_*`, `WHATSAPP_*` or `WECHAT_*` values in [Configuration](/deploy/configuration/#channels), then [apply the configuration](/deploy/configuration/#apply-configuration-changes). Any nonempty value makes that channel server-managed. The **Channels** page cannot edit or remove its configuration, and Telegram pairing is unavailable. Managed WhatsApp and WeChat QR connections still let you scan or renew their QR codes.
 
 To configure and pair the channel in the app, clear all its environment variables and apply the configuration again. This restores any configuration previously saved through **Channels**.
 
@@ -167,7 +189,7 @@ The Channels page checks status every five seconds while visible. During Telegra
 
 ## Answer approval questions
 
-In Telegram, tap one of the two buttons below a new approval question: the action or the refusal, in the question's language. If the question appears without buttons, reply directly to it with yes or no. If it spans more than one message, reply to one of them, including the reply guidance. In WhatsApp, reply directly to the question. See [how approvals work](/trust/approvals/).
+In Telegram, tap one of the two buttons below a new approval question: the action or the refusal, in the question's language. If the question appears without buttons, reply directly to it with yes or no. If it spans more than one message, reply to one of them, including the reply guidance. In WhatsApp and WeChat, reply directly to the question. See [how approvals work](/trust/approvals/).
 
 The buttons disappear once your answer is recorded. The same happens to answer buttons under a question, which are numbered in the order of its choices, with a long choice shortened to fit. If you tap a button after the approval was answered elsewhere, Telegram says so and removes the buttons. If the approval expired, for example because a later scheduled run replaced the one that asked, Telegram says it expired and removes the buttons. The expired approval never runs. If you still want it, ask Nod again.
 
@@ -205,6 +227,7 @@ While Nod works on something you asked for in this chat, including a task it sta
 
 - **Telegram** adds a quoted progress section when a task's first message or chat's opening message arrives as one short text message. Named steps use your conversation language. Without a named step, a running labeled tool appears as **Using Gmail**, **Using Slack**, or **Using local files**. The same fallback applies to other apps, websites, and MCP servers. Known tools without a label, such as code and commands, appear by their kind of work, such as **Running code**. A web search appears as **Searching** and its first query, or **Searching the web** without one, and a page read as **Reading** and its site. These fallbacks, and the note shown while Nod retries a failed model request, are in English. The section updates quietly in place and disappears when work stops. The answer arrives separately. You can keep typing and sending messages, or reply to the first message to correct the task. Long or split messages, attachments, visual cards, files and private sign-in or payment links keep typing status only.
 - **WhatsApp** shows **typing…** while connected, except in **Message yourself**, where WhatsApp doesn't show it. The Meta Cloud API also marks your latest message as read and stops typing after its 24-hour reply window closes. The QR connection has no reply window.
+- **WeChat** shows **typing…** while connected and a recent chat context is available.
 - **A message you send while Nod works** gets a 👀 reaction in both apps until Nod reads it, so you know it's queued. Nod leaves its own reaction to that message alone.
 
 Typing stays on through slow steps without extra messages. Work Nod starts on its own, such as a reply your notification rule asks for, shows no typing.

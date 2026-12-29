@@ -67,7 +67,10 @@ export function regionLocale(region: string) {
 }
 
 function savedFormattingLocale(saved: string | null | undefined) {
-  return formattingLocale(localeRegion(saved) ?? browserRegion());
+  const region = localeRegion(saved);
+  if (!region && typeof document !== 'undefined' && document.documentElement.lang === 'zh-CN')
+    return 'zh-CN';
+  return formattingLocale(region ?? browserRegion());
 }
 
 function validTimeZone(value: string | null | undefined) {
@@ -79,12 +82,22 @@ function validTimeZone(value: string | null | undefined) {
   }
 }
 
+let savedLocale: string | null | undefined = null;
 let current: DateFormat = {
   locale: savedFormattingLocale(null),
   hourCycle: 'auto',
   timeZone: validTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone) ?? 'UTC',
 };
 const listeners = new Set<() => void>();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('nod:language', () => {
+    const nextLocale = savedFormattingLocale(savedLocale);
+    if (nextLocale === current.locale) return;
+    current = { ...current, locale: nextLocale };
+    for (const listener of listeners) listener();
+  });
+}
 
 function browserTimeZone() {
   return validTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone) ?? current.timeZone;
@@ -127,6 +140,7 @@ export function browserDateFormat(format: DateFormat, timeZone = browserTimeZone
 }
 
 export function setDateFormat(preferences: Pick<Preferences, 'locale' | 'hourCycle' | 'timeZone'>) {
+  savedLocale = preferences.locale;
   const next = dateFormatFrom(preferences);
   if (
     next.locale === current.locale &&

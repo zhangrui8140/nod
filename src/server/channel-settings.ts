@@ -12,6 +12,7 @@ import {
   type ChannelSetupVerifier,
 } from '../ports/channel-settings.ts';
 import type {
+  ChannelAssistantOption,
   ChannelProvider,
   ChannelSetupSummary,
   ChannelLinkStatus,
@@ -19,7 +20,7 @@ import type {
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { ChannelPairingRequest } from '../ports/messaging.ts';
 
-const providerSchema = z.enum(['telegram', 'whatsapp']);
+const providerSchema = z.enum(['telegram', 'whatsapp', 'wechat']);
 const linkedModes = new Set(['linked', 'bot', 'self-chat']);
 export type ChannelConnectionObservation = {
   channel: ChannelProvider;
@@ -32,6 +33,7 @@ function managedConfigurationReady(provider: ChannelProvider, values: Record<str
       /^\d+:[A-Za-z0-9_-]+$/.test(values.TELEGRAM_BOT_TOKEN ?? '') &&
       telegramSecret.test(values.TELEGRAM_WEBHOOK_SECRET_TOKEN ?? '')
     );
+  if (provider === 'wechat') return values.WECHAT_MODE === 'linked';
   if (values.WHATSAPP_POLICY_CONFIRMED !== 'true') return false;
   if (linkedModes.has(values.WHATSAPP_MODE ?? '')) return true;
   return (
@@ -54,6 +56,7 @@ export function channelConnectionObservations(
 ): ChannelConnectionObservation[] {
   const telegram = channels.find((channel) => channel.provider === 'telegram');
   const whatsapp = channels.find((channel) => channel.provider === 'whatsapp');
+  const wechat = channels.find((channel) => channel.provider === 'wechat');
   const telegramState: ChannelConnectionObservation['state'] = !telegram?.enabled
     ? 'disabled'
     : (managed.telegram && !managedConfigurationReady('telegram', managed.telegram)) ||
@@ -75,9 +78,17 @@ export function channelConnectionObservations(
         : whatsapp.mode === 'webhook'
           ? 'configured_unverified'
           : 'setup_pending';
+  const wechatState: ChannelConnectionObservation['state'] = !wechat?.enabled
+    ? 'disabled'
+    : managed.wechat && !managedConfigurationReady('wechat', managed.wechat)
+      ? 'setup_pending'
+      : wechat.mode === 'linked' && wechat.connectionState === 'connected'
+        ? 'connected'
+        : 'setup_pending';
   return [
     { channel: 'telegram', state: telegramState },
     { channel: 'whatsapp', state: whatsappState },
+    { channel: 'wechat', state: wechatState },
   ];
 }
 
@@ -108,6 +119,7 @@ const summarySchema = z.object({
     .optional(),
   allowedUserId: z.string().regex(telegramUserId).optional(),
   pairingExpiresAt: z.iso.datetime().optional(),
+  directBotId: z.uuid().nullable().optional(),
 });
 const pairingSender = {
   telegram: z.object({ senderId: z.string().regex(telegramUserId) }),
@@ -115,6 +127,7 @@ const pairingSender = {
     senderId: z.string().regex(/^(?:\d{7,15}|\d{1,32}@lid)$/),
     threadId: z.string().regex(/^\d{1,32}@(?:s\.whatsapp\.net|lid)$/),
   }),
+  wechat: z.object({ senderId: z.string().min(1).max(256) }),
 };
 const pairingRequestSchema = z.object({
   senderName: z.string().min(1).max(200),
@@ -151,10 +164,17 @@ const fields: Record<ChannelProvider, Set<string>> = {
     'WHATSAPP_PAIRING_CODE_HASH',
     'WHATSAPP_PAIRING_EXPIRES_AT',
   ]),
+  wechat: new Set([
+    'WECHAT_ENABLED',
+    'WECHAT_MODE',
+    'WECHAT_API_BASE_URL',
+    'WECHAT_CDN_BASE_URL',
+    'WECHAT_ALLOWED_USER_ID',
+  ]),
 };
 export function managedChannelEnvironment(environment: Record<string, string | undefined>) {
   const managed: Partial<Record<ChannelProvider, Record<string, string>>> = {};
-  for (const provider of ['telegram', 'whatsapp'] as const) {
+  for (const provider of ['telegram', 'whatsapp', 'wechat'] as const) {
     const values = Object.fromEntries(
       [...fields[provider]]
         .filter((name) => !name.includes('_PAIRING_') && name !== 'WHATSAPP_ALLOWED_LID')
@@ -168,11 +188,16 @@ export function managedChannelEnvironment(environment: Record<string, string | u
         throw new Error(`${name} must be true, false or empty.`);
     values[enabled] ??= 'true';
     const mode = `${provider.toUpperCase()}_MODE`;
-    values[mode] ??= provider === 'telegram' ? 'polling' : 'cloud';
+    values[mode] ??=
+      provider === 'telegram' ? 'polling' : provider === 'wechat' ? 'linked' : 'cloud';
     if (
-      !(provider === 'telegram' ? ['polling', 'webhook'] : [...linkedModes, 'cloud']).includes(
-        values[mode],
-      )
+      !(
+        provider === 'telegram'
+          ? ['polling', 'webhook']
+          : provider === 'wechat'
+            ? ['linked']
+            : [...linkedModes, 'cloud']
+      ).includes(values[mode])
     )
       throw new Error(`Invalid ${mode}.`);
     if (provider === 'whatsapp' && values[enabled] === 'true' && values[mode] !== 'cloud') {
@@ -332,9 +357,13 @@ export async function createChannelSettings(
     verifier: ChannelSetupVerifier;
     managed?: ReturnType<typeof managedChannelEnvironment>;
     apply(environment: Record<string, string>): Promise<void>;
-    linkStatus?(): Promise<ChannelLinkStatus>;
-    cancelPairing?(pairingId: string, restart?: boolean): Promise<boolean>;
-    unlink?(): Promise<void>;
+    linkStatus?(provider?: ChannelProvider): Promise<ChannelLinkStatus>;
+    cancelPairing?(
+      pairingId: string,
+      restart?: boolean,
+      provider?: ChannelProvider,
+    ): Promise<boolean>;
+    unlink?(provider?: ChannelProvider): Promise<void>;
     observed?(): (channels: ChannelConnectionObservation[]) => void;
   },
 ) {
@@ -369,18 +398,46 @@ export async function createChannelSettings(
     }
     return result;
   }
+  async function activeAssistants(
+    database: Pick<Pool, 'query'> = pool,
+  ): Promise<ChannelAssistantOption[]> {
+    const exists = Boolean(
+      (await database.query<{ name: string | null }>("SELECT to_regclass('bots') AS name")).rows[0]
+        ?.name,
+    );
+    if (!exists) return [];
+    const { rows } = await database.query<{ id: string; name: string; managed: boolean }>(
+      `SELECT id, name, (platform_subscription_id IS NOT NULL) AS managed
+       FROM bots
+       WHERE owner_id = $1
+         AND archived_at IS NULL
+         AND (platform_subscription_id IS NULL OR subscription_status = 'active')
+       ORDER BY (platform_subscription_id IS NOT NULL) DESC, created_at ASC`,
+      [owner],
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      managed: Boolean(row.managed),
+    }));
+  }
   async function status() {
     const sequence = ++statusObservationSequence;
     let observed: ((channels: ChannelConnectionObservation[]) => void) | undefined;
     try {
       observed = options.observed?.();
     } catch {}
-    const rows = (await store.read()).filter((row) => !managed[row.provider]);
-    for (const provider of ['telegram', 'whatsapp'] as const) {
+    const allRows = await store.read();
+    const savedByProvider = new Map(allRows.map((row) => [row.provider, row]));
+    const rows = allRows.filter((row) => !managed[row.provider]);
+    for (const provider of ['telegram', 'whatsapp', 'wechat'] as const) {
       const values = managed[provider];
       if (!values) continue;
       const mode = values[`${provider.toUpperCase()}_MODE`];
-      const linked = provider === 'whatsapp' && linkedModes.has(mode ?? '');
+      const linked =
+        (provider === 'whatsapp' && linkedModes.has(mode ?? '')) ||
+        (provider === 'wechat' && mode === 'linked');
+      const savedDirectBotId = savedByProvider.get(provider)?.summary?.directBotId;
       const summary = summarySchema.parse({
         provider,
         enabled: values[`${provider.toUpperCase()}_ENABLED`] === 'true',
@@ -389,34 +446,53 @@ export async function createChannelSettings(
         ...(provider === 'telegram' && telegramUserId.test(values.TELEGRAM_ALLOWED_USER_ID ?? '')
           ? { allowedUserId: values.TELEGRAM_ALLOWED_USER_ID }
           : {}),
+        ...(savedDirectBotId ? { directBotId: savedDirectBotId } : {}),
       });
       rows.push({ provider, enabled: summary.enabled, ciphertext: null, summary });
     }
-    const linked = rows.some(
+    const assistants = await activeAssistants().catch(() => []);
+    const validAssistantIds = new Set(assistants.map((item) => item.id));
+    const whatsappLinked = rows.some(
       (row) => row.provider === 'whatsapp' && row.enabled && row.summary.mode === 'linked',
     )
-      ? await options.linkStatus?.().catch(() => undefined)
+      ? await options.linkStatus?.('whatsapp').catch(() => undefined)
+      : undefined;
+    const wechatLinked = rows.some(
+      (row) => row.provider === 'wechat' && row.enabled && row.summary.mode === 'linked',
+    )
+      ? await options.linkStatus?.('wechat').catch(() => undefined)
       : undefined;
     const savedNumber = async (row: ChannelSettingsRow) => {
-      if (row.provider !== 'whatsapp' || !linked || !row.ciphertext) return undefined;
+      if (row.provider !== 'whatsapp' || !whatsappLinked || !row.ciphertext) return undefined;
       const number = openChannelSettings(await encryptionKey(), owner, row).WHATSAPP_ALLOWED_NUMBER;
       return number ? `+${number}` : undefined;
     };
     const result = {
       ready: options.keyStore.configured,
+      assistants,
       channels: await Promise.all(
         rows.map(async (row) => {
           const pairedUser = await savedNumber(row).catch(() => undefined);
+          const link =
+            row.provider === 'whatsapp'
+              ? whatsappLinked
+              : row.provider === 'wechat'
+                ? wechatLinked
+                : undefined;
+          const { directBotId: rawDirectBotId, ...restSummary } = row.summary;
+          const directBotId =
+            rawDirectBotId && validAssistantIds.has(rawDirectBotId) ? rawDirectBotId : undefined;
           return summarySchema.parse({
-            ...row.summary,
+            ...restSummary,
             provider: row.provider,
             enabled: row.enabled,
+            ...(directBotId ? { directBotId } : {}),
             ...(pairedUser ? { pairedUser } : {}),
-            ...(row.provider === 'whatsapp' && linked
+            ...(link
               ? {
-                  connectionState: linked.state,
-                  accountHandle: linked.accountHandle,
-                  accountName: linked.accountName,
+                  connectionState: link.state,
+                  accountHandle: link.accountHandle,
+                  accountName: link.accountName,
                 }
               : {}),
           });
@@ -460,7 +536,7 @@ export async function createChannelSettings(
   async function change(provider: ChannelProvider, input?: unknown, cancelPairingId?: string) {
     return exclusive(async () => {
       if (managed[provider]) throw new ChannelSetupFailure('server_managed');
-      if (cancelPairingId && !(await options.cancelPairing?.(cancelPairingId))) {
+      if (cancelPairingId && !(await options.cancelPairing?.(cancelPairingId, false, provider))) {
         const row = (await store.read()).find((item) => item.provider === provider);
         return {
           ok: true,
@@ -474,11 +550,18 @@ export async function createChannelSettings(
       let pairingUrl: string | undefined;
       if (input !== undefined) {
         const encryption = await encryptionKey();
+        const prevDirectBotId = (await store.read()).find((item) => item.provider === provider)
+          ?.summary?.directBotId;
         const verified = await options.verifier.verify(provider, input);
         configured = z.record(z.string(), z.string().max(8192)).parse(verified.environment);
         if (Object.keys(configured).some((key) => !fields[provider].has(key)))
           throw new Error('Invalid channel configuration.');
-        summary = summarySchema.parse({ ...verified.summary, provider, enabled: true });
+        summary = summarySchema.parse({
+          ...verified.summary,
+          provider,
+          enabled: true,
+          ...(prevDirectBotId ? { directBotId: prevDirectBotId } : {}),
+        });
         if (provider === 'telegram' && !configured.TELEGRAM_ALLOWED_USER_ID) {
           const pairing = issuePairing(summary, summary.accountHandle);
           Object.assign(configured, pairing.environment);
@@ -492,9 +575,12 @@ export async function createChannelSettings(
       );
       Object.assign(nextEnvironment, configured);
       const unlink =
-        provider === 'whatsapp' &&
-        linkedModes.has(oldEnvironment.WHATSAPP_MODE ?? '') &&
-        (input === undefined || !linkedModes.has(configured.WHATSAPP_MODE ?? ''));
+        (provider === 'whatsapp' &&
+          linkedModes.has(oldEnvironment.WHATSAPP_MODE ?? '') &&
+          (input === undefined || !linkedModes.has(configured.WHATSAPP_MODE ?? ''))) ||
+        (provider === 'wechat' &&
+          oldEnvironment.WECHAT_MODE === 'linked' &&
+          (input === undefined || configured.WECHAT_MODE !== 'linked'));
       if (summary.webhookStatus === 'registration_pending') {
         if (!options.verifier.register || provider !== 'telegram' || summary.mode !== 'webhook')
           throw new Error('Channel registration is unavailable.');
@@ -513,7 +599,7 @@ export async function createChannelSettings(
         await store.save(
           { provider, enabled: input !== undefined, ciphertext, summary },
           async () => {
-            if (unlink) await options.unlink?.();
+            if (unlink) await options.unlink?.(provider);
             await options.apply(nextEnvironment);
           },
         );
@@ -632,7 +718,7 @@ export async function createChannelSettings(
       if (provider === 'whatsapp') {
         const link =
           summary.mode === 'linked'
-            ? await options.linkStatus?.().catch(() => undefined)
+            ? await options.linkStatus?.('whatsapp').catch(() => undefined)
             : undefined;
         if (link?.state !== 'connected') throw new ChannelSetupFailure('pairing_unavailable');
         address = link.accountHandle;
@@ -661,6 +747,79 @@ export async function createChannelSettings(
         pairingUrl: pairing.pairingUrl,
       };
     });
+  }
+  async function directBot(
+    provider: string,
+    database: Pick<Pool, 'query'> = pool,
+  ): Promise<{ id: string; name: string } | null> {
+    const parsed = providerSchema.safeParse(provider);
+    if (!parsed.success) return null;
+    const row = (
+      await database.query<{ summary: ChannelSetupSummary }>(
+        'SELECT summary FROM channel_settings WHERE owner_id=$1 AND provider=$2',
+        [owner, parsed.data],
+      )
+    ).rows[0];
+    const targetId = row?.summary?.directBotId;
+    if (!targetId) return null;
+    const assistants = await activeAssistants(database);
+    const match = assistants.find((item) => item.id === targetId);
+    return match ? { id: match.id, name: match.name } : null;
+  }
+  async function setDirectBot(provider: ChannelProvider, botId: string | null) {
+    return exclusive(async () => {
+      if (botId !== null) {
+        const available = await activeAssistants();
+        if (!available.some((item) => item.id === botId)) {
+          throw new ChannelSetupFailure('invalid_input', 'Choose an active assistant.');
+        }
+      }
+      const existing = (await store.read()).find((item) => item.provider === provider);
+      const base = existing?.summary ?? { provider, enabled: Boolean(managed[provider]) };
+      const { directBotId: _previous, ...rest } = base;
+      const nextSummary = summarySchema.parse({
+        ...rest,
+        provider,
+        enabled: existing ? existing.enabled : Boolean(managed[provider]),
+        ...(botId ? { directBotId: botId } : {}),
+      });
+      await store.save({
+        provider,
+        enabled: existing ? existing.enabled : Boolean(managed[provider]),
+        ciphertext: existing?.ciphertext ?? null,
+        summary: nextSummary,
+      });
+      const latest = (await status()).channels.find((item) => item.provider === provider);
+      return { ok: true as const, directBotId: botId, channel: latest ?? nextSummary };
+    });
+  }
+  async function switchDirectBot(provider: string, rawQuery: string | null) {
+    const parsed = providerSchema.parse(provider);
+    const available = await activeAssistants();
+    const current = await directBot(parsed);
+    const query = (rawQuery ?? '').trim();
+    if (!query) return { status: 'list' as const, current, available };
+    if (/^(?:0|nod|main|default|coordinator|主助手|默认)$/i.test(query)) {
+      await setDirectBot(parsed, null);
+      return { status: 'switched' as const, current: null, available };
+    }
+    let target: ChannelAssistantOption | undefined;
+    if (/^\d+$/.test(query)) {
+      target = available[Number(query) - 1];
+    } else {
+      const lower = query.toLowerCase();
+      target =
+        available.find((item) => item.name.toLowerCase() === lower) ??
+        available.find((item) => item.name.toLowerCase().startsWith(lower)) ??
+        available.find((item) => item.name.toLowerCase().includes(lower));
+    }
+    if (!target) return { status: 'not_found' as const, query, current, available };
+    await setDirectBot(parsed, target.id);
+    return {
+      status: 'switched' as const,
+      current: { id: target.id, name: target.name },
+      available,
+    };
   }
   function registerRoutes(app: FastifyInstance) {
     app.register(async (scope) => {
@@ -714,7 +873,7 @@ export async function createChannelSettings(
           (item) => item.provider === 'whatsapp' && item.enabled && item.mode === 'linked',
         );
         if (!row || !options.linkStatus) throw new ChannelSetupFailure('pairing_unavailable');
-        return options.linkStatus();
+        return options.linkStatus('whatsapp');
       });
       scope.post('/api/channel-settings/whatsapp/pairing', { bodyLimit: 1024 }, (request, reply) =>
         exclusive(async () => {
@@ -725,10 +884,10 @@ export async function createChannelSettings(
           );
           if (!row || !options.linkStatus || !options.cancelPairing)
             throw new ChannelSetupFailure('pairing_unavailable');
-          if (!(await options.cancelPairing(pairingId, true)))
+          if (!(await options.cancelPairing(pairingId, true, 'whatsapp')))
             throw new ChannelSetupFailure('pairing_unavailable');
           await options.apply(await environment());
-          return options.linkStatus();
+          return options.linkStatus('whatsapp');
         }),
       );
       scope.delete('/api/channel-settings/whatsapp/pairing', { bodyLimit: 1024 }, (request) => {
@@ -736,10 +895,46 @@ export async function createChannelSettings(
         if (managed.whatsapp) throw new ChannelSetupFailure('server_managed');
         return change('whatsapp', undefined, pairingId);
       });
+      scope.get('/api/channel-settings/wechat/pairing', async (_request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const row = (await status()).channels.find(
+          (item) => item.provider === 'wechat' && item.enabled && item.mode === 'linked',
+        );
+        if (!row || !options.linkStatus) throw new ChannelSetupFailure('pairing_unavailable');
+        return options.linkStatus('wechat');
+      });
+      scope.post('/api/channel-settings/wechat/pairing', { bodyLimit: 1024 }, (request, reply) =>
+        exclusive(async () => {
+          reply.header('Cache-Control', 'no-store');
+          const { pairingId } = z.object({ pairingId: z.uuid() }).strict().parse(request.body);
+          const row = (await status()).channels.find(
+            (item) => item.provider === 'wechat' && item.enabled && item.mode === 'linked',
+          );
+          if (!row || !options.linkStatus || !options.cancelPairing)
+            throw new ChannelSetupFailure('pairing_unavailable');
+          if (!(await options.cancelPairing(pairingId, true, 'wechat')))
+            throw new ChannelSetupFailure('pairing_unavailable');
+          await options.apply(await environment());
+          return options.linkStatus('wechat');
+        }),
+      );
+      scope.delete('/api/channel-settings/wechat/pairing', { bodyLimit: 1024 }, (request) => {
+        const { pairingId } = z.object({ pairingId: z.uuid() }).strict().parse(request.body);
+        if (managed.wechat) throw new ChannelSetupFailure('server_managed');
+        return change('wechat', undefined, pairingId);
+      });
       scope.put<{ Params: { provider: string } }>(
         '/api/channel-settings/:provider',
         { bodyLimit: 16_384 },
         async (request) => change(providerSchema.parse(request.params.provider), request.body),
+      );
+      scope.patch<{ Params: { provider: string } }>(
+        '/api/channel-settings/:provider/assistant',
+        { bodyLimit: 1024 },
+        async (request) => {
+          const { botId } = z.object({ botId: z.uuid().nullable() }).strict().parse(request.body);
+          return setDirectBot(providerSchema.parse(request.params.provider), botId);
+        },
       );
       scope.post('/api/channel-settings/telegram/pairing', { bodyLimit: 1024 }, () =>
         restartPairing('telegram'),
@@ -759,6 +954,9 @@ export async function createChannelSettings(
     status,
     recover,
     pair,
+    directBot,
+    setDirectBot,
+    switchDirectBot,
     disable: (provider: ChannelProvider) => change(provider),
   };
 }

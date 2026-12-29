@@ -3,6 +3,7 @@ import { Check, ExternalLink, LoaderCircle } from './icons';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ChannelSetupSummary } from '../../shared/contracts';
 import { telegramState } from '../hooks/use-channel-settings';
+import { useLanguage } from '../hooks/use-language';
 import { Button, Field, Input, Notice } from './ui';
 
 export function TelegramLink({
@@ -26,7 +27,7 @@ export function TelegramLink({
           size="sm"
           render={<a data-telegram-primary href={url} target="_blank" rel="noopener noreferrer" />}
         >
-          Open Telegram
+          {useLanguage().tr('Open Telegram', '打开 Telegram')}
           <ExternalLink size={14} />
         </Button>
       </div>
@@ -55,6 +56,7 @@ export function TelegramSetup({
   onVerify(event: React.FormEvent): void;
   onNewLink(): void;
 }) {
+  const { tr } = useLanguage();
   const [hasToken, setHasToken] = useState(false);
   const [tokenError, setTokenError] = useState('');
   const [copyResult, setCopyResult] = useState<{ url: string; ok: boolean }>();
@@ -80,11 +82,18 @@ export function TelegramSetup({
         pairingCommand = `/start ${code}`;
     } catch {}
   }
-  const steps = ['Create a bot', 'Add token', 'Link your account'];
+  const steps = [
+    tr('Create a bot', '创建机器人'),
+    tr('Add token', '填写令牌'),
+    tr('Link your account', '绑定账号'),
+  ];
   const setupError =
     error ||
     (unavailable && !state.paired && !setup?.managed
-      ? 'Set up Nod’s secure key store to connect Telegram.'
+      ? tr(
+          'Set up Nod’s secure key store to connect Telegram.',
+          '请先配置安全密钥存储以连接 Telegram。',
+        )
       : '');
 
   function verify(event: React.FormEvent) {
@@ -142,7 +151,7 @@ export function TelegramSetup({
                           setHasToken(true);
                         }}
                       >
-                        I have my token
+                        {tr('I have my token', '我已获取令牌')}
                       </Button>
                     </div>
                   )}
@@ -184,7 +193,7 @@ export function TelegramSetup({
                       {tokenError && <p role="alert">{tokenError}</p>}
                       <div className="telegram-setup-actions">
                         <Button type="submit" size="sm" disabled={disabled}>
-                          {busy ? 'Connecting…' : 'Connect bot'}
+                          {busy ? tr('Connecting…', '正在连接…') : tr('Connect bot', '连接机器人')}
                         </Button>
                         <Button
                           type="button"
@@ -196,7 +205,7 @@ export function TelegramSetup({
                             setHasToken(false);
                           }}
                         >
-                          Back
+                          {tr('Back', '返回')}
                         </Button>
                       </div>
                     </form>

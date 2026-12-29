@@ -134,7 +134,7 @@ Leave every variable for a channel blank or unset to manage it in **Channels**. 
 
 Setting any nonempty variable for a channel makes that entire channel server-managed. Its environment configuration takes precedence over saved settings. The app shows this state and prevents configuration edits or removal.
 
-Set `TELEGRAM_ENABLED=false` or `WHATSAPP_ENABLED=false` to disable a channel explicitly. Otherwise, supplying channel settings enables it. Remove or clear every variable for that channel to return to its previous saved setup. Credentials from the environment are never copied into the database.
+Set `TELEGRAM_ENABLED=false`, `WHATSAPP_ENABLED=false` or `WECHAT_ENABLED=false` to disable a channel explicitly. Otherwise, supplying channel settings enables it. Remove or clear every variable for that channel to return to its previous saved setup. Credentials from the environment are never copied into the database.
 
 | Variable                        | What it does                                                                                                                                                       | Default                                 |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
@@ -151,6 +151,11 @@ Set `TELEGRAM_ENABLED=false` or `WHATSAPP_ENABLED=false` to disable a channel ex
 | `WHATSAPP_PHONE_NUMBER_ID`      | The ID of the business sender number.                                                                                                                              | Empty                                   |
 | `WHATSAPP_VERIFY_TOKEN`         | The token Meta sends when it verifies the webhook.                                                                                                                 | Empty                                   |
 | `WHATSAPP_ALLOWED_NUMBER`       | Your personal number, with country code, 7 to 15 digits. Required for Cloud API. With `linked`, a second phone that can write to Nod besides **Message yourself**. | Empty                                   |
+| `WECHAT_ENABLED`                | `true` enables WeChat; `false` disables it. Either value makes the channel server-managed.                                                                         | Unset; follows supplied configuration   |
+| `WECHAT_MODE`                   | `linked` connects personal WeChat over iLink QR login and long polling.                                                                                            | `linked` for environment-managed setup  |
+| `WECHAT_ALLOWED_USER_ID`        | Optional WeChat iLink user ID restriction. Defaults to the account that confirms the QR scan.                                                                      | Empty                                   |
+| `WECHAT_API_BASE_URL`           | Optional public HTTPS override for the WeChat iLink API origin.                                                                                                    | `https://ilinkai.weixin.qq.com`         |
+| `WECHAT_CDN_BASE_URL`           | Optional public HTTPS override for the WeChat media CDN base URL.                                                                                                  | `https://novac2c.cdn.weixin.qq.com/c2c` |
 
 For QR setup, use **Channels** to scan the code. The `linked` mode does not use the Meta access token, app secret, business phone number ID or webhook token. The saved device keys stay encrypted in the database. See [WhatsApp setup](/use/channels/#set-up-a-channel).
 

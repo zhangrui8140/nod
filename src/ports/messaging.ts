@@ -2,6 +2,8 @@ import type { ChannelLinkStatus } from '../shared/contracts.ts';
 
 export class MessagingConnectionError extends Error {}
 
+export class MessagingDeferredError extends MessagingConnectionError {}
+
 export class MessagingAttachmentError extends Error {
   constructor(readonly maxBytes: number) {
     super('The channel file is too large.');
@@ -109,9 +111,9 @@ export interface MessagingTransport {
   channels: MessagingChannel[];
   onInput?(listener: () => void): void;
   link?(request: ChannelPairingRequest): void;
-  pairing?(): Promise<ChannelLinkStatus>;
-  cancelPairing?(pairingId: string, restart?: boolean): Promise<boolean>;
-  unlink?(): Promise<void>;
+  pairing?(channelId?: string): Promise<ChannelLinkStatus>;
+  cancelPairing?(pairingId: string, restart?: boolean, channelId?: string): Promise<boolean>;
+  unlink?(channelId?: string): Promise<void>;
   poll?(
     accept: (message: InboundMessage) => Promise<void>,
     pair?: (request: ChannelPairingRequest) => Promise<void>,

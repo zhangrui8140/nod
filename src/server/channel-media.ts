@@ -20,6 +20,37 @@ export class ChannelMediaFailure extends Error {
   }
 }
 
+function isRawUnsupportedVoice(bytes: Uint8Array, mimeType: string): string | undefined {
+  if (bytes.length >= 9) {
+    const text = Buffer.from(bytes.subarray(0, 10)).toString('ascii');
+    if (
+      text.startsWith('#!SILK_V3') ||
+      (bytes[0] === 0x02 && text.slice(1).startsWith('#!SILK_V3'))
+    )
+      return 'audio/silk';
+  }
+  if (bytes.length >= 5 && Buffer.from(bytes.subarray(0, 5)).toString('ascii') === '#!AMR')
+    return 'audio/amr';
+  const isOgg =
+    bytes.length >= 4 &&
+    bytes[0] === 0x4f &&
+    bytes[1] === 0x67 &&
+    bytes[2] === 0x67 &&
+    bytes[3] === 0x53;
+  const isWav =
+    bytes.length >= 12 &&
+    Buffer.from(bytes.subarray(0, 4)).toString('ascii') === 'RIFF' &&
+    Buffer.from(bytes.subarray(8, 12)).toString('ascii') === 'WAVE';
+  const isMp3 =
+    (bytes.length >= 3 && Buffer.from(bytes.subarray(0, 3)).toString('ascii') === 'ID3') ||
+    (bytes.length >= 2 &&
+      bytes[0] === 0xff &&
+      (bytes[1] === 0xfb || bytes[1] === 0xf3 || bytes[1] === 0xf2));
+  if (!isOgg && !isWav && !isMp3 && (mimeType === 'audio/silk' || mimeType === 'audio/amr'))
+    return mimeType;
+  return undefined;
+}
+
 export function createChannelMedia(options: {
   artifacts: Pick<ArtifactService, 'storeArtifact'>;
   speech: Pick<SpeechService, 'transcribe'>;
@@ -64,6 +95,15 @@ export function createChannelMedia(options: {
           if (!attachment.mimeType.startsWith('audio/'))
             throw new ChannelMediaFailure('unavailable');
           if (bytes.length > 25 * 1024 * 1024) throw new ChannelMediaFailure('too_large');
+          const unsupportedVoice = isRawUnsupportedVoice(bytes, attachment.mimeType);
+          if (unsupportedVoice)
+            throw new ChannelMediaFailure(
+              'transcription_unavailable',
+              undefined,
+              new Error(
+                `Unsupported voice encoding (${unsupportedVoice}); no transcript was provided.`,
+              ),
+            );
           try {
             await beforeTranscribe?.();
             transcripts.push(

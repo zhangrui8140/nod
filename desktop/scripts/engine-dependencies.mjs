@@ -25,7 +25,7 @@ async function packageJson(directory) {
   return metadata && JSON.parse(metadata);
 }
 
-const excludedEnginePackages = new Set(['onnxruntime-web']);
+const excludedEnginePackages = new Set(['onnxruntime-web', '@napi-rs/canvas']);
 
 async function productionPackages(root) {
   const packages = new Map();

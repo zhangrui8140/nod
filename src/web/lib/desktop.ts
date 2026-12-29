@@ -4,6 +4,7 @@ import type { StartupStage } from '../../shared/desktop-startup';
 export type DesktopPreferences = {
   theme: 'system' | 'light' | 'dark';
   resolvedTheme: 'light' | 'dark';
+  language?: 'system' | 'en' | 'zh-CN';
   notifications: boolean;
   notificationSound: boolean;
   launchAtLogin: boolean;
@@ -71,7 +72,7 @@ export type DesktopUpdateStatus = {
 export type DesktopSettingsChange = Partial<
   Pick<
     DesktopPreferences,
-    'theme' | 'notifications' | 'notificationSound' | 'launchAtLogin' | 'keepAwake'
+    'theme' | 'language' | 'notifications' | 'notificationSound' | 'launchAtLogin' | 'keepAwake'
   >
 >;
 

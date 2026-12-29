@@ -18,10 +18,16 @@ import {
   whatsappSetupHeading,
   type WhatsAppSetupStep,
 } from '../components/whatsapp-setup';
-import type { ChannelProvider, ChannelSetupSummary } from '../../shared/contracts';
+import { WeChatSetup, wechatSetupHeading, type WeChatSetupStep } from '../components/wechat-setup';
+import type {
+  ChannelAssistantOption,
+  ChannelProvider,
+  ChannelSetupSummary,
+} from '../../shared/contracts';
 import { telegramState, useChannelSettings } from '../hooks/use-channel-settings';
 import { channelSetupBody, telegramBotUrl } from '../lib/secondary-pages';
 import { formatDateTime } from '../lib/date-format';
+import { useLanguage } from '../hooks/use-language';
 import { Checkbox } from '../components/check-controls';
 import {
   AlertDialog,
@@ -48,6 +54,11 @@ const providers = [
     name: 'WhatsApp',
     description: 'Chat with Nod in WhatsApp.',
   },
+  {
+    id: 'wechat' as const,
+    name: 'WeChat',
+    description: 'Chat with Nod in WeChat.',
+  },
 ];
 const channelStatus = {
   'needs-setup': 'Needs setup',
@@ -72,17 +83,18 @@ function ExternalLinkText({ href, children }: { href: string; children: React.Re
 }
 
 function TelegramChat({ url }: { url: string }) {
+  const { tr } = useLanguage();
   const id = useId();
   return (
     <Collapsible.Root className="channel-chat" render={<section aria-labelledby={`${id}-title`} />}>
-      <h3 id={`${id}-title`}>Chat from Telegram</h3>
+      <h3 id={`${id}-title`}>{tr('Chat from Telegram', '在 Telegram 中对话')}</h3>
       <div className="channel-chat-actions">
         <Button render={<a href={url} target="_blank" rel="noopener noreferrer" />}>
-          Open on this computer
+          {tr('Open on this computer', '在此电脑打开')}
           <ExternalLink size={16} aria-hidden="true" />
         </Button>
         <Collapsible.Trigger render={<Button variant="outline" />}>
-          Scan on phone
+          {tr('Scan on phone', '手机扫码')}
         </Collapsible.Trigger>
       </div>
       <Collapsible.Panel className="channel-chat-phone">
@@ -93,10 +105,15 @@ function TelegramChat({ url }: { url: string }) {
             marginSize={4}
             level="M"
             role="img"
-            title="Open your Telegram bot on your phone"
+            title={tr('Open your Telegram bot on your phone', '在手机上打开你的 Telegram 机器人')}
           />
         </div>
-        <p>Scan with your phone camera to open this bot in Telegram.</p>
+        <p>
+          {tr(
+            'Scan with your phone camera to open this bot in Telegram.',
+            '使用手机相机扫描以在 Telegram 中打开此机器人。',
+          )}
+        </p>
       </Collapsible.Panel>
     </Collapsible.Root>
   );
@@ -236,6 +253,7 @@ function ChannelCard({
   available,
   error,
   lastMessageAt,
+  assistants = [],
 }: {
   provider: (typeof providers)[number];
   setup?: ChannelSetupSummary;
@@ -248,7 +266,27 @@ function ChannelCard({
   available?: boolean;
   error?: string;
   lastMessageAt?: string | null;
+  assistants?: ChannelAssistantOption[];
 }) {
+  const { tr } = useLanguage();
+  const providerName =
+    provider.id === 'wechat'
+      ? tr('WeChat', '微信')
+      : provider.id === 'telegram'
+        ? 'Telegram'
+        : 'WhatsApp';
+  const providerDescription =
+    provider.id === 'telegram'
+      ? tr('Message Nod in a private chat with your bot.', '通过你的机器人私聊向 Nod 发消息。')
+      : provider.id === 'whatsapp'
+        ? tr('Chat with Nod in WhatsApp.', '在 WhatsApp 中与 Nod 对话。')
+        : tr('Chat with Nod in WeChat.', '在微信中与 Nod 对话。');
+  const statusLabels: Record<keyof typeof channelStatus, string> = {
+    'needs-setup': tr('Needs setup', '待配置'),
+    'coming-soon': tr('Coming soon', '即将推出'),
+    'connection-failed': tr('Connection failed', '连接失败'),
+    connecting: tr('Connecting', '连接中'),
+  };
   const comingSoon = 'comingSoon' in provider;
   const needsDelivery = Boolean(
     setup?.enabled &&
@@ -280,28 +318,39 @@ function ChannelCard({
     <Button
       variant="outline"
       size="sm"
-      aria-label={`Reconnect ${provider.name}`}
+      aria-label={tr(`Reconnect ${providerName}`, `重新连接${providerName}`)}
       disabled={busy}
       onClick={onReconnect}
     >
-      Reconnect
+      {tr('Reconnect', '重新连接')}
     </Button>
   ) : null;
   return (
     <IntegrationCard
       id={`channel-${provider.id}`}
       className="channel-option"
-      name={provider.name}
+      name={providerName}
       logo={<img src={`/logos/${provider.id}.svg`} alt="" width={24} height={24} />}
-      description={provider.description}
+      description={providerDescription}
       detail={
         [
-          setup?.managed ? 'Managed by your server.' : '',
+          setup?.managed ? tr('Managed by your server.', '由服务器环境托管。') : '',
+          provider.id === 'wechat' && setup?.directBotId
+            ? (() => {
+                const target = assistants.find((item) => item.id === setup.directBotId);
+                return target
+                  ? tr(`Direct assistant: ${target.name}.`, `直连助手：${target.name}。`)
+                  : '';
+              })()
+            : '',
           error ||
             (connected && !needsDelivery && !needsPairing && lastMessageAt !== undefined
               ? lastMessageAt
-                ? `Last message from you: ${formatDateTime(lastMessageAt)}.`
-                : 'No message from you yet.'
+                ? tr(
+                    `Last message from you: ${formatDateTime(lastMessageAt)}.`,
+                    `最近一次消息：${formatDateTime(lastMessageAt)}。`,
+                  )
+                : tr('No message from you yet.', '尚未收到你的消息。')
               : ''),
         ]
           .filter(Boolean)
@@ -310,7 +359,7 @@ function ChannelCard({
       badge={
         status && (
           <span className="channel-chip" data-status={status}>
-            {channelStatus[status]}
+            {statusLabels[status]}
           </span>
         )
       }
@@ -322,30 +371,42 @@ function ChannelCard({
             {reconnect}
             {provider.id === 'telegram' && (needsDelivery || needsPairing) ? (
               <Button variant="outline" size="sm" disabled={busy} onClick={onPair}>
-                {needsDelivery ? 'Retry connection' : 'Finish setup'}
+                {needsDelivery
+                  ? tr('Retry connection', '重试连接')
+                  : tr('Finish setup', '完成配置')}
                 <ArrowRight size={16} />
               </Button>
             ) : needsDelivery ? (
               <Dialog>
                 <DialogTrigger render={<Button variant="outline" size="sm" disabled={busy} />}>
-                  Finish setup
+                  {tr('Finish setup', '完成配置')}
                   <ArrowRight size={16} />
                 </DialogTrigger>
                 <DialogContent>
-                  <DialogTitle>Finish {provider.name} setup</DialogTitle>
+                  <DialogTitle>
+                    {tr(`Finish ${providerName} setup`, `完成${providerName}配置`)}
+                  </DialogTitle>
                   <DialogDescription>
                     {setup?.webhookStatus === 'registration_pending'
-                      ? 'Restart Nod to retry the saved setup.'
-                      : 'Finish the callback in Meta and subscribe to messages.'}
+                      ? tr('Restart Nod to retry the saved setup.', '重启 Nod 以重试已保存的配置。')
+                      : tr(
+                          'Finish the callback in Meta and subscribe to messages.',
+                          '请在 Meta 中完成回调配置并订阅消息事件。',
+                        )}
                   </DialogDescription>
                   {setup?.webhookUrl && (
                     <div className="channel-delivery-address">
-                      <span>Callback URL</span>
+                      <span>{tr('Callback URL', '回调 URL')}</span>
                       <code>{setup.webhookUrl}</code>
                     </div>
                   )}
                   {setup?.webhookStatus !== 'registration_pending' && (
-                    <p>Use the verification token you saved when connecting this channel.</p>
+                    <p>
+                      {tr(
+                        'Use the verification token you saved when connecting this channel.',
+                        '请使用连接此渠道时保存的校验令牌。',
+                      )}
+                    </p>
                   )}
                 </DialogContent>
               </Dialog>
@@ -354,8 +415,8 @@ function ChannelCard({
               variant="ghost"
               size="icon"
               data-manage-channel={provider.id}
-              title={`Manage ${provider.name}`}
-              aria-label={`Manage ${provider.name}`}
+              title={tr(`Manage ${providerName}`, `管理${providerName}`)}
+              aria-label={tr(`Manage ${providerName}`, `管理${providerName}`)}
               disabled={busy}
               onClick={onConnect}
             >
@@ -368,12 +429,12 @@ function ChannelCard({
               variant="outline"
               size="sm"
               className="channel-connect"
-              aria-label={`Connect ${provider.name}`}
+              aria-label={tr(`Connect ${providerName}`, `连接${providerName}`)}
               data-connect-channel={provider.id}
               disabled={busy}
               onClick={onConnect}
             >
-              Connect
+              {tr('Connect', '连接')}
             </Button>
           )
         )
@@ -383,6 +444,9 @@ function ChannelCard({
 }
 
 export function Channels() {
+  const { tr } = useLanguage();
+  const channelLabel = (id: ChannelProvider) =>
+    id === 'wechat' ? tr('WeChat', '微信') : id === 'telegram' ? 'Telegram' : 'WhatsApp';
   const [editing, setEditing] = useState<ChannelProvider | null>(null);
   const {
     data,
@@ -399,9 +463,11 @@ export function Channels() {
     pairingLink,
     remove,
     reconnect,
+    setDirectAssistant,
   } = useChannelSettings({
     watchTelegram: editing === 'telegram',
     watchWhatsApp: editing === 'whatsapp',
+    watchWeChat: editing === 'wechat',
   });
   const [step, setStep] = useState(0);
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -409,6 +475,7 @@ export function Channels() {
   const [policy, setPolicy] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [whatsappStep, setWhatsappStep] = useState<WhatsAppSetupStep>('start');
+  const [wechatStep, setWechatStep] = useState<WeChatSetupStep>('start');
   const [removing, setRemoving] = useState<ChannelProvider | null>(null);
   const [removeError, setRemoveError] = useState('');
   const page = useRef<HTMLDivElement>(null);
@@ -560,14 +627,15 @@ export function Channels() {
           <ChannelCard
             key={channel.provider.id}
             {...channel}
+            assistants={settings?.assistants ?? []}
             busy={busy || resuming || (!settings?.ready && !channel.setup?.managed)}
             onConnect={() => open(channel.provider.id)}
             onPair={() =>
-              channel.provider.id === 'whatsapp' ? open('whatsapp') : void resumeTelegram()
+              channel.provider.id === 'telegram' ? void resumeTelegram() : open(channel.provider.id)
             }
             onReconnect={async () => {
               if ((await reconnect(channel.provider.id)) && channel.setup?.mode === 'linked')
-                open('whatsapp');
+                open(channel.provider.id);
             }}
           />
         ))}
@@ -578,37 +646,46 @@ export function Channels() {
     <div className="content-page secondary-page channels-page" ref={page}>
       <header className="page-heading secondary-heading">
         <p className="channel-runtime-note">
-          Nod must be running to receive messages. If Nod runs on this computer, keep the computer
-          awake.
+          {tr(
+            'Nod must be running to receive messages. If Nod runs on this computer, keep the computer awake.',
+            'Nod 必须保持运行才能接收消息。如果 Nod 运行在此电脑上，请保持电脑处于唤醒状态。',
+          )}
         </p>
       </header>
       {(error || loadError) && !editing && <Notice>{error || loadError}</Notice>}
       {loadError && !editing && (
         <Button variant="outline" size="sm" disabled={loading || busy} onClick={() => void load()}>
-          {loading ? 'Retrying…' : 'Retry loading'}
+          {loading ? tr('Retrying…', '正在重试…') : tr('Retry loading', '重新加载')}
         </Button>
       )}
       {data?.error && !data.channels.some((channel) => channel.error === data.error) && (
         <Notice>{data.error}</Notice>
       )}
       {settings && !settings.ready && (
-        <Notice>The secure key store needs local setup before you can save a channel.</Notice>
+        <Notice>
+          {tr(
+            'The secure key store needs local setup before you can save a channel.',
+            '保存消息渠道前，需要先完成本地安全密钥存储配置。',
+          )}
+        </Notice>
       )}
       {!data || !settings ? (
         loading ? (
-          <Loading label="Checking channels…" />
+          <Loading label={tr('Checking channels…', '正在检查消息渠道…')} />
         ) : null
       ) : (
         <>
           {connected.length > 0 && (
             <section className="channels-group" aria-labelledby="channels-connected">
-              <h2 id="channels-connected">Your channels</h2>
+              <h2 id="channels-connected">{tr('Your channels', '已连接的渠道')}</h2>
               {cards(connected)}
             </section>
           )}
           {available.length > 0 && (
             <section className="channels-group" aria-labelledby="channels-available">
-              <h2 id="channels-available">{connected.length ? 'More' : 'Available'}</h2>
+              <h2 id="channels-available">
+                {connected.length ? tr('More', '更多渠道') : tr('Available', '可用渠道')}
+              </h2>
               {cards(available)}
             </section>
           )}
@@ -639,9 +716,16 @@ export function Channels() {
           initialFocus={() => document.querySelector<HTMLButtonElement>('[data-keep-channel]')}
           finalFocus={false}
         >
-          <DialogTitle>Disconnect {removing === 'whatsapp' ? 'WhatsApp' : 'Telegram'}?</DialogTitle>
+          <DialogTitle>
+            {removing
+              ? tr(`Disconnect ${channelLabel(removing)}?`, `确定断开${channelLabel(removing)}？`)
+              : tr('Disconnect channel?', '确定断开渠道？')}
+          </DialogTitle>
           <DialogDescription>
-            Nod will stop receiving messages here. You can connect again later.
+            {tr(
+              'Nod will stop receiving messages here. You can connect again later.',
+              'Nod 将停止接收此渠道的消息，你可以随时重新连接。',
+            )}
           </DialogDescription>
           {removeError && <Notice>{removeError}</Notice>}
           <div className="channel-remove-actions">
@@ -651,10 +735,10 @@ export function Channels() {
               disabled={busy}
               onClick={() => setRemoving(null)}
             >
-              Keep connected
+              {tr('Keep connected', '保持连接')}
             </Button>
             <Button variant="destructive" disabled={busy} onClick={() => void disconnect()}>
-              {busy ? 'Disconnecting…' : 'Disconnect'}
+              {busy ? tr('Disconnecting…', '正在断开…') : tr('Disconnect', '断开连接')}
             </Button>
           </div>
         </DialogContent>
@@ -695,7 +779,7 @@ export function Channels() {
               <div className="dialog-heading app-manage-heading">
                 <img src={`/logos/${editing}.svg`} alt="" width={28} height={28} />
                 <DialogTitle ref={manageTitle} tabIndex={-1}>
-                  {selected?.provider.name}
+                  {editing ? channelLabel(editing) : selected?.provider.name}
                 </DialogTitle>
               </div>
               <div className="compact-account" data-analytics-private>
@@ -706,14 +790,14 @@ export function Channels() {
                   <span className="compact-account-name">
                     {selected?.setup?.accountName ||
                       selected?.setup?.accountHandle ||
-                      'Your account'}
+                      tr('Your account', '你的账号')}
                   </span>
                   {selected?.setup?.accountName && selected.setup.accountHandle && (
                     <span className="compact-account-email">{selected.setup.accountHandle}</span>
                   )}
                   <span className="app-account-status">
                     <CircleCheck size={12} aria-hidden="true" />
-                    Connected
+                    {tr('Connected', '已连接')}
                   </span>
                 </div>
                 <div className="app-account-actions">
@@ -722,8 +806,16 @@ export function Channels() {
                     size="icon"
                     className="account-disconnect"
                     data-channel-disconnect
-                    aria-label={`Disconnect ${selected?.provider.name}`}
-                    title={`Disconnect ${selected?.provider.name}`}
+                    aria-label={
+                      editing
+                        ? tr(`Disconnect ${channelLabel(editing)}`, `断开${channelLabel(editing)}`)
+                        : tr('Disconnect', '断开连接')
+                    }
+                    title={
+                      editing
+                        ? tr(`Disconnect ${channelLabel(editing)}`, `断开${channelLabel(editing)}`)
+                        : tr('Disconnect', '断开连接')
+                    }
                     disabled={busy}
                     onClick={() => confirmDisconnect(editing!)}
                   >
@@ -826,6 +918,46 @@ export function Channels() {
                   </Button>
                 )}
               </div>
+            </>
+          ) : editing === 'wechat' ? (
+            <>
+              <DialogTitle className="channel-wizard-title">
+                <img src="/logos/wechat.svg" alt="" width={24} height={24} />
+                {tr(
+                  wechatSetupHeading[wechatStep].title,
+                  wechatStep === 'done'
+                    ? '微信已连接'
+                    : wechatStep === 'reconnect'
+                      ? '微信'
+                      : '连接微信',
+                )}
+              </DialogTitle>
+              <DialogDescription>
+                {tr(
+                  wechatSetupHeading[wechatStep].description,
+                  wechatStep === 'done' || wechatStep === 'reconnect'
+                    ? '保持 Nod 运行以接收消息。'
+                    : '使用微信扫码绑定机器人',
+                )}
+              </DialogDescription>
+              <WeChatSetup
+                setup={channels.find((item) => item.provider.id === 'wechat')?.setup}
+                busy={busy}
+                ready={Boolean(settings?.ready)}
+                error={error}
+                onSave={async (input) => (await save('wechat', input)).ok}
+                onRefresh={load}
+                onDisconnect={
+                  selected?.setup?.managed ? undefined : () => confirmDisconnect('wechat')
+                }
+                onDone={close}
+                onStep={setWechatStep}
+                lastMessageAt={
+                  channels.find((item) => item.provider.id === 'wechat')?.lastMessageAt
+                }
+                assistants={settings?.assistants ?? []}
+                onSelectAssistant={(botId) => setDirectAssistant('wechat', botId)}
+              />
             </>
           ) : !whatsappCloud ? (
             <>

@@ -28,6 +28,7 @@ import type { AccountPreferences, SessionResponse } from '../shared/account';
 import type { AccountControls } from './components/account-menu';
 import { resolveBrowserRegion, setDateFormat } from './lib/date-format';
 import { useBrowserTimeZone } from './hooks/use-browser-time-zone';
+import { useLanguage } from './hooks/use-language';
 import { subscribeDesktopFocusMessage } from './lib/desktop';
 import './components/editor-formatting.css';
 import './components/feedback-discovery.css';
@@ -297,6 +298,7 @@ export default function WorkspaceView({
     if (hasMessages !== null)
       writeUiPreference('nod.chat-layout', hasMessages ? 'conversation' : 'welcome');
   }, [hasMessages]);
+  const { tr } = useLanguage();
   const [entering, setEntering] = useState(true);
   useEffect(() => {
     const timer = setTimeout(() => setEntering(false), 600);
@@ -451,16 +453,18 @@ export default function WorkspaceView({
                   !(openBotId && (openBot || !state || botRemoved)) &&
                   !sidebarItems.some((item) => item.path === path) && (
                     <div className="empty-state">
-                      <h1>This page isn’t here.</h1>
+                      <h1>{tr('This page isn’t here.', '页面不存在。')}</h1>
                       <Button variant="outline" onClick={() => navigate('/')}>
                         <ArrowLeft size={16} />
-                        Back to chat
+                        {tr('Back to chat', '返回对话')}
                       </Button>
                     </div>
                   )}
                 {state && (error || !connected) && (
                   <div className="connection-notice">
-                    <Notice kind={error ? 'error' : 'info'}>{error || 'Reconnecting…'}</Notice>
+                    <Notice kind={error ? 'error' : 'info'}>
+                      {error || tr('Reconnecting…', '正在重新连接…')}
+                    </Notice>
                   </div>
                 )}
               </main>

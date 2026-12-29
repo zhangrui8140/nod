@@ -73,6 +73,7 @@ import {
   type KeySettings,
 } from '../hooks/use-models';
 import { usePageData } from '../hooks/use-page-data';
+import { useLanguage } from '../hooks/use-language';
 import { SearchPicker } from './search-picker';
 import { Tooltip } from './tooltip';
 import { useSettingsDraft } from './settings-drafts';
@@ -774,6 +775,7 @@ function ModelSentences() {
 }
 
 export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean): void } = {}) {
+  const { tr } = useLanguage();
   const models = useModels();
   const keyErrorId = useId();
   const [panel, setPanel] = useState<ModelPanel | null>(null);
@@ -913,7 +915,9 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
     <div className="model-settings">
       {available && <ModelSentences />}
       <div className="model-section-heading">
-        <h3>{connections.length ? 'Connections' : 'Connect a model'}</h3>
+        <h3>
+          {connections.length ? tr('Connections', '已连接模型') : tr('Connect a model', '连接模型')}
+        </h3>
         {!!connections.length && (
           <Button
             type="button"
@@ -927,7 +931,7 @@ export function ModelSettings({ onDirtyChange }: { onDirtyChange?(dirty: boolean
             }}
           >
             <Plus size={16} />
-            Add
+            {tr('Add', '添加')}
           </Button>
         )}
       </div>

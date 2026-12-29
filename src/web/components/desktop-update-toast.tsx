@@ -8,26 +8,31 @@ import {
   subscribeDesktopUpdateStatus,
 } from '../lib/desktop';
 import { Button } from './controls';
+import { useLanguage } from '../hooks/use-language';
 
 const DESKTOP_DOWNLOAD_URL = 'https://nod.n8n.io/docs/get-started/install-desktop/';
 
 type Pending = { key: string; action: 'retry' | 'dismiss' };
 type Failed = { key: string; message: string };
 
-function failureHeading(phase: 'checking' | 'preparing' | 'downloading' | 'restart'): string {
+function failureHeading(
+  phase: 'checking' | 'preparing' | 'downloading' | 'restart',
+  tr: (en: string, zh: string) => string,
+): string {
   switch (phase) {
     case 'checking':
-      return 'Nod could not check for updates';
+      return tr('Nod could not check for updates', 'Nod 无法检查更新');
     case 'preparing':
-      return 'Nod could not prepare the update';
+      return tr('Nod could not prepare the update', 'Nod 无法准备更新');
     case 'downloading':
-      return 'Nod could not download the update';
+      return tr('Nod could not download the update', 'Nod 无法下载更新');
     case 'restart':
-      return 'Nod could not restart to update';
+      return tr('Nod could not restart to update', 'Nod 无法重启以完成更新');
   }
 }
 
 export function DesktopUpdateToast() {
+  const { tr } = useLanguage();
   const [status, setStatus] = useState<DesktopUpdateStatus | undefined>();
   const [pending, setPending] = useState<Pending | undefined>();
   const [failed, setFailed] = useState<Failed | undefined>();
@@ -69,7 +74,7 @@ export function DesktopUpdateToast() {
   return (
     <aside className="desktop-update-toast" role="alert" aria-live="assertive">
       <div className="desktop-update-toast-content">
-        <strong>{failureHeading(failure.phase)}</strong>
+        <strong>{failureHeading(failure.phase, tr)}</strong>
         <p>{failure.message}</p>
         {failed && failed.key === activeKey && <p role="alert">{failed.message}</p>}
         <div className="desktop-update-toast-actions">
@@ -78,7 +83,7 @@ export function DesktopUpdateToast() {
             disabled={busy || status.checking}
             onClick={() => run('retry', () => retryDesktopUpdate(failure.id))}
           >
-            {retrying || status.checking ? 'Please wait…' : 'Try again'}
+            {retrying || status.checking ? tr('Please wait…', '请稍候…') : tr('Try again', '重试')}
           </Button>
           <Button
             size="sm"
@@ -97,7 +102,7 @@ export function DesktopUpdateToast() {
               />
             }
           >
-            Download manually
+            {tr('Download manually', '手动下载')}
           </Button>
           <Button
             size="sm"
@@ -105,7 +110,7 @@ export function DesktopUpdateToast() {
             disabled={dismissing}
             onClick={() => run('dismiss', () => dismissDesktopUpdate(failure.id))}
           >
-            Dismiss
+            {tr('Dismiss', '忽略')}
           </Button>
         </div>
       </div>

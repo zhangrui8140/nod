@@ -65,6 +65,7 @@ import {
 } from '../components/ui';
 import Select from '../components/select';
 import { usePageData } from '../hooks/use-page-data';
+import { useLanguage } from '../hooks/use-language';
 import { api, ApiError, errorMessage } from '../lib/api';
 import { downloadExport } from '../lib/download';
 import { Tooltip } from '../components/tooltip';
@@ -147,6 +148,7 @@ const channels: Record<string, string> = {
   web: 'Nod web',
   telegram: 'Telegram',
   whatsapp: 'WhatsApp',
+  wechat: 'WeChat',
 };
 
 const archivedKey = (item: MemoryArchived) => `${item.path}@${item.archived}`;
@@ -197,27 +199,60 @@ function Stages({
   onSelect(stage: Stage | null): void;
   disabled?: boolean;
 }) {
+  const { tr } = useLanguage();
+  const stageLabels: Record<Stage, string> = {
+    tentative: tr('Mentioned once', '仅提过一次'),
+    observed: tr('Learned', '已记住'),
+    stated: tr('Confirmed', '已确认'),
+    archive: section === 'skills' ? tr('Disabled', '已停用') : tr('Let go', '已放下'),
+    skills: tr('Active', '启用中'),
+  };
+  const stageHints: Record<Stage, string> = {
+    tentative: tr(
+      'Heard once. A guess until you confirm it or say it again.',
+      '仅提及一次，在你确认或再次提到之前暂作推测。',
+    ),
+    observed: tr(
+      'Heard in two or more messages. Nod uses it.',
+      '已在两条以上消息中出现，Nod 会主动参考。',
+    ),
+    stated: tr('You said it, wrote it or confirmed it.', '由你直接说明、写入或确认。'),
+    archive:
+      section === 'skills'
+        ? tr(
+            'Skills Nod wrote that moved out when 40 were full. You can bring them back.',
+            '超过 40 个上限时移出的技能，可随时恢复。',
+          )
+        : tr(
+            'Notes replaced, expired or not mentioned for 60 days. You can bring them back.',
+            '已替换、过期或超过 60 天未再提及的笔记，可随时恢复。',
+          ),
+    skills: tr(
+      'How to do a task, written by Nod from what it did and read, by you, or added from another agent. Nod follows them next time.',
+      '完成特定任务的方法，可由 Nod 自动总结、你手动编写或从其他助手导入。',
+    ),
+  };
   return (
     <ToggleGroup
       className="memory-stages"
-      aria-label="Filter by status"
+      aria-label={tr('Filter by status', '按状态筛选')}
       value={[selected ?? 'all']}
       disabled={disabled}
       onValueChange={([value]) => onSelect(value && value !== 'all' ? value : null)}
     >
       {section === 'notes' && (
         <Toggle value="all" className="memory-stage">
-          All
+          {tr('All', '全部')}
           <span className="memory-stage-count">
             {counts.tentative + counts.observed + counts.stated}
           </span>
         </Toggle>
       )}
       {sectionStages[section].map((stage) => (
-        <Tooltip key={stage.id} content={stage.hint}>
+        <Tooltip key={stage.id} content={stageHints[stage.id]}>
           <Toggle value={stage.id} className="memory-stage">
             <MemoryMark stage={stage.id} />
-            {stage.label}
+            {stageLabels[stage.id]}
             <span className="memory-stage-count">{counts[stage.id]}</span>
           </Toggle>
         </Tooltip>

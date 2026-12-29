@@ -3,10 +3,9 @@ import type { ChannelProvider, PhoneOffer } from '../../shared/contracts';
 import { analyticsForCurrentSession, observeAnalyticsView } from '../lib/analytics';
 import { errorMessage, post } from '../lib/api';
 import { navigate } from '../lib/navigation';
+import { useLanguage } from '../hooks/use-language';
 import { ChoiceBadge, ChoiceCopy } from './choice';
 import { ChevronRight } from './common-icons';
-
-const names: Record<ChannelProvider, string> = { telegram: 'Telegram', whatsapp: 'WhatsApp' };
 
 export function PhoneOfferCard({
   offer,
@@ -19,6 +18,7 @@ export function PhoneOfferCard({
   viewKey: string;
   onAnswered?(): void;
 }) {
+  const { tr } = useLanguage();
   const id = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -26,8 +26,8 @@ export function PhoneOfferCard({
   const trigger = offer.trigger ?? 'schedule';
   const title =
     trigger === 'first_answer'
-      ? 'Message Nod from your phone too?'
-      : 'Get the result on your phone too?';
+      ? tr('Message Nod from your phone too?', '也想在手机上向 Nod 发消息吗？')
+      : tr('Get the result on your phone too?', '也想在手机上接收结果吗？');
   useEffect(() => {
     if (!root.current) return;
     return observeAnalyticsView(root.current, viewKey, 'phone_offer_viewed', { path, trigger });
@@ -48,6 +48,8 @@ export function PhoneOfferCard({
       setBusy(false);
     }
   }
+  const channelLabel = (channel: ChannelProvider) =>
+    channel === 'wechat' ? tr('WeChat', '微信') : channel === 'telegram' ? 'Telegram' : 'WhatsApp';
   return (
     <section
       ref={root}
@@ -72,7 +74,7 @@ export function PhoneOfferCard({
             <ChoiceBadge>
               <img src={`/logos/${channel}.svg`} alt="" width={24} height={24} />
             </ChoiceBadge>
-            <ChoiceCopy label={names[channel]} />
+            <ChoiceCopy label={channelLabel(channel)} />
             <ChevronRight size={16} aria-hidden="true" />
           </button>
         ))}
@@ -89,7 +91,7 @@ export function PhoneOfferCard({
           aria-disabled={busy || undefined}
           onClick={() => void answer('not_now')}
         >
-          Not now
+          {tr('Not now', '暂不')}
         </button>
       </div>
     </section>

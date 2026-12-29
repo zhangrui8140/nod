@@ -7332,6 +7332,7 @@ $folder.SetAccessControl($acl)`,
       notificationSound: false,
       keepAwake: true,
       theme: 'system',
+      language: 'system',
       zoomFactor: 1,
       onboardingPreferenceStep: 'complete',
     });
@@ -14740,4 +14741,110 @@ test('runtime wake monitor tolerates a transient thaw failure and recovers an un
   await settle();
   assert.equal(checks, 8);
   assert.equal(recoveries, 2);
+});
+
+test('desktop settings persist language preference and validate supported values', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.store.get()).language, 'system');
+  await f.store.save({ language: 'zh-CN' });
+  assert.equal((await f.store.get()).language, 'zh-CN');
+  assert.equal((await f.reopen().get()).language, 'zh-CN');
+  await f.store.save({ language: 'en' });
+  assert.equal((await f.reopen().get()).language, 'en');
+  await f.store.save({ language: 'system' });
+  assert.equal((await f.reopen().get()).language, 'system');
+  await assert.rejects(f.store.save({ language: 'fr' }), /supported language/);
+  assert.equal((await f.reopen().get()).language, 'system');
+});
+
+test('desktop settings load legacy settings files without a language field', async (t) => {
+  const f = await fixture(t);
+  await mkdir(dirname(f.path), { recursive: true });
+  await writeFile(
+    f.path,
+    JSON.stringify({
+      version: 2,
+      theme: 'system',
+      launchAtLogin: false,
+      notifications: false,
+      onboardingPreferenceStep: 'complete',
+      secrets: {},
+    }),
+  );
+  assert.equal((await f.reopen().get()).language, 'system');
+});
+
+test('desktop preferences IPC saves language and rejects unsupported values', async (t) => {
+  const f = await runningDesktop(t, () => assert.fail('Language save must not call the engine.'));
+  f.showEngine();
+  const window = f.windows.at(-1);
+  const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+  const invoke = (channel, target = event, value) =>
+    Promise.resolve().then(() => f.handlers.get(channel)(target, value));
+
+  assert.equal((await invoke('nod:preferences:get', event)).language, 'system');
+  const saved = await invoke('nod:preferences:save', event, { language: 'zh-CN' });
+  assert.equal(saved.language, 'zh-CN');
+  assert.equal((await f.storage.store.get()).language, 'zh-CN');
+  assert.equal((await invoke('nod:preferences:get', event)).language, 'zh-CN');
+  assert.ok(
+    window.sent.some(
+      ([channel, value]) => channel === 'nod:preferences' && value?.language === 'zh-CN',
+    ),
+  );
+  await assert.rejects(
+    invoke('nod:preferences:save', event, { language: 'ja' }),
+    /supported language/,
+  );
+  assert.equal((await f.storage.store.get()).language, 'zh-CN');
+});
+
+test('Platform Lite Mode skips automatic WSL install and reminder when signed into Assistant Platform while keeping manual WSL install available', async (t) => {
+  let installs = 0;
+  let prompts = 0;
+  const f = await runningDesktop(
+    t,
+    async (resource, options) => {
+      const path = new URL(resource).pathname;
+      if (path === '/api/platform') return Response.json({ connected: true });
+      if (path === '/api/account' && options?.method === 'PATCH') {
+        return Response.json({ settings: { usageData: true } });
+      }
+      return Response.json({ ok: true });
+    },
+    {
+      initialState: 'fresh',
+      platform: 'win32',
+      allowStart: true,
+      prompt: async () => {
+        prompts++;
+        return { response: 0 };
+      },
+      installWsl: async () => {
+        installs++;
+      },
+      prepareRuntime: async () => {
+        throw Object.assign(new Error('Synthetic WSL missing'), { code: 'NOD_WSL_REQUIRED' });
+      },
+    },
+  );
+  try {
+    await f.storage.store.save({ welcome: { usageData: true, continued: true } });
+    await f.launch();
+    await f.prepare();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(f.status().phase, 'ready');
+    assert.equal(installs, 0);
+    assert.equal(prompts, 0);
+    const engine = f.windows.find((window) => window.url?.startsWith('http://'));
+    assert.ok(engine);
+    await f.handlers.get('nod:runtime:install-wsl')({
+      sender: engine.webContents,
+      senderFrame: engine.webContents.mainFrame,
+    });
+    assert.equal(prompts, 1);
+    assert.equal(installs, 1);
+  } finally {
+    await f.close();
+  }
 });

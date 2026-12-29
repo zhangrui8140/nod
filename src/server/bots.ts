@@ -489,6 +489,7 @@ export function createBots(options: {
   async function upsertPlatformBot(
     client: PoolClient,
     input: {
+      seatId: string;
       subscriptionId: string;
       assistantId: string;
       name: string;
@@ -503,17 +504,25 @@ export function createBots(options: {
     },
   ) {
     const existing = (
-      await client.query<{ id: string; default_artifact_id: string | null }>(
-        `SELECT id,default_artifact_id FROM bots
-         WHERE owner_id=$1 AND platform_subscription_id=$2 FOR UPDATE`,
-        [ownerId, input.subscriptionId],
+      await client.query<{
+        id: string;
+        platform_version: number | null;
+        default_artifact_id: string | null;
+      }>(
+        `SELECT id,platform_version,default_artifact_id FROM bots
+         WHERE owner_id=$1 AND platform_subscription_id=$2
+           AND (platform_seat_id=$3 OR platform_seat_id IS NULL)
+         ORDER BY (platform_seat_id=$3) DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [ownerId, input.subscriptionId, input.seatId],
       )
     ).rows[0];
     if (existing) {
       await client.query(
         `UPDATE bots SET name=$3,job=$4,instructions='',avatar=$5,model=$6::jsonb,
-           platform_assistant_id=$7,platform_version=$8,subscription_status=$9,
-           quick_actions=$10::jsonb,default_artifact_id=COALESCE($11::uuid,default_artifact_id),
+           platform_assistant_id=$7,platform_seat_id=$8,platform_version=$9,subscription_status=$10,
+           quick_actions=$11::jsonb,default_artifact_id=COALESCE($12::uuid,default_artifact_id),
            archived_at=NULL,updated_at=now()
          WHERE id=$1 AND owner_id=$2`,
         [
@@ -524,13 +533,19 @@ export function createBots(options: {
           input.avatar,
           JSON.stringify(input.model),
           input.assistantId,
+          input.seatId,
           input.version,
           input.status,
           JSON.stringify(input.quickActions),
           input.defaultArtifactId,
         ],
       );
-      return { id: existing.id, created: false };
+      return {
+        id: existing.id,
+        created: false,
+        previousVersion: existing.platform_version,
+        defaultArtifactId: input.defaultArtifactId ?? existing.default_artifact_id,
+      };
     }
     const id = randomUUID();
     let name = botName(input.name) || input.name.slice(0, botNameLimit);
@@ -544,10 +559,10 @@ export function createBots(options: {
     await client.query(
       `INSERT INTO bots(
          id,owner_id,name,job,instructions,avatar,model,uid,
-         platform_subscription_id,platform_assistant_id,platform_version,
+         platform_subscription_id,platform_assistant_id,platform_seat_id,platform_version,
          subscription_status,quick_actions,default_artifact_id
        ) VALUES($1,$2,$3,$4,'',$5,$6::jsonb,(SELECT COALESCE(max(uid),99999)+1 FROM bots WHERE owner_id=$2),
-         $7,$8,$9,$10,$11::jsonb,$12::uuid)`,
+         $7,$8,$9,$10,$11,$12::jsonb,$13::uuid)`,
       [
         id,
         ownerId,
@@ -557,6 +572,7 @@ export function createBots(options: {
         JSON.stringify(input.model),
         input.subscriptionId,
         input.assistantId,
+        input.seatId,
         input.version,
         input.status,
         JSON.stringify(input.quickActions),
@@ -569,19 +585,54 @@ export function createBots(options: {
        VALUES($1,$2,'assistant',$3,$4,$5,clock_timestamp())`,
       [randomUUID(), ownerId, input.greeting, thread.id, id],
     );
-    return { id, created: true };
+    return {
+      id,
+      created: true,
+      previousVersion: null,
+      defaultArtifactId: input.defaultArtifactId,
+    };
   }
 
   async function setPlatformSubscriptionStatus(
     client: PoolClient,
     subscriptionId: string,
     status: PlatformSubscriptionStatus,
+    seatId?: string,
   ) {
     await client.query(
       `UPDATE bots SET subscription_status=$3,updated_at=now()
-       WHERE owner_id=$1 AND platform_subscription_id=$2`,
-      [ownerId, subscriptionId, status],
+       WHERE owner_id=$1 AND platform_subscription_id=$2
+         AND ($4::text IS NULL OR platform_seat_id=$4)`,
+      [ownerId, subscriptionId, status, seatId ?? null],
     );
+  }
+
+  async function isolatePlatformBots(
+    client: PoolClient,
+    input: { keepSeatId?: string | null } = {},
+  ) {
+    const keepSeatId = input.keepSeatId ?? null;
+    const { rows } = await client.query<{ id: string; default_artifact_id: string | null }>(
+      `SELECT id,default_artifact_id FROM bots
+       WHERE owner_id=$1 AND platform_subscription_id IS NOT NULL AND archived_at IS NULL
+         AND ($2::text IS NULL OR platform_seat_id IS DISTINCT FROM $2)
+       FOR UPDATE`,
+      [ownerId, keepSeatId],
+    );
+    if (rows.length) {
+      await client.query(
+        `UPDATE bots
+         SET archived_at=now(),subscription_status='suspended',default_artifact_id=NULL,updated_at=now()
+         WHERE owner_id=$1 AND id=ANY($2::uuid[])`,
+        [ownerId, rows.map((row) => row.id)],
+      );
+    }
+    return {
+      botIds: rows.map((row) => row.id),
+      artifactIds: rows
+        .map((row) => row.default_artifact_id)
+        .filter((value): value is string => Boolean(value)),
+    };
   }
 
   return {
@@ -592,6 +643,7 @@ export function createBots(options: {
     remove,
     upsertPlatformBot,
     setPlatformSubscriptionStatus,
+    isolatePlatformBots,
     work,
     retire,
     registerRoutes,

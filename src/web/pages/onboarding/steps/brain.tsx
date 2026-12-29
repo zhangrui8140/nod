@@ -52,6 +52,7 @@ import type { StepProps } from '..';
 import { Rise } from '../../../components/motion';
 import { Bubble, Footer, Messages, useReveal, type RevealStep } from '../motion';
 import { desktopRuntimeAvailable } from '../../../lib/desktop';
+import { useLanguage } from '../../../hooks/use-language';
 
 const sequence: RevealStep[] = [{ typing: 450 }, { wait: 200 }, { wait: 300 }];
 
@@ -708,9 +709,12 @@ function Card({
 
 export function Brain({ arrived, onNext, onBack }: StepProps) {
   const { revealed, typing, done, skip } = useReveal(sequence, { enabled: arrived === 'forward' });
+  const { isZh } = useLanguage();
   const c = useConnect();
   const [picked, setPicked] = useState<ModelProvider>();
   const [platformOpen, setPlatformOpen] = useState(false);
+  const [platformMode, setPlatformMode] = useState<'login' | 'redeem'>('login');
+  const [byokOpen, setByokOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState('');
   const [restore, setRestore] = useState<ModelProvider>();
@@ -747,6 +751,7 @@ export function Brain({ arrived, onNext, onBack }: StepProps) {
   }
 
   const keepCurrent = view === 'list' ? c.keepCurrent : undefined;
+  const showByok = byokOpen || expanded || Boolean(keepCurrent);
   const visible = (expanded ? providers : common).filter((item) =>
     `${item.name} ${item.provider === 'compatible' ? 'Ollama LM Studio vLLM local server' : item.provider}`
       .toLowerCase()
@@ -755,103 +760,157 @@ export function Brain({ arrived, onNext, onBack }: StepProps) {
 
   const list = (
     <>
-      {expanded && (
-        <SearchField
-          inputRef={searchInput}
-          placeholder="Search providers"
-          aria-label="Search providers"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          onClear={() => setSearch('')}
-        />
-      )}
-      <ul className="ob-brain-providers" aria-label="AI providers">
-        {visible.map((item) => {
-          const existing = c.existing(item.provider);
-          return (
-            <li key={item.provider}>
-              <button
-                ref={(node) => {
-                  if (node) rows.current.set(item.provider, node);
-                  else rows.current.delete(item.provider);
-                }}
-                type="button"
-                className="ob-brain-provider"
-                disabled={c.locked}
-                onClick={() => {
-                  c.clearError();
-                  if (existing) c.open(existing.id);
-                  else setPicked(item.provider);
-                }}
-              >
-                <Logo provider={item.provider} />
-                <span className="ob-brain-provider-name">
-                  {item.name}
-                  {!existing && providerHint(item.provider) && (
-                    <span className="ob-brain-provider-hint">{providerHint(item.provider)}</span>
-                  )}
+      {!expanded && (
+        <ul className="ob-brain-providers" aria-label={isZh ? '助手平台' : 'Assistant Platform'}>
+          <li>
+            <button
+              type="button"
+              className="ob-brain-provider"
+              disabled={c.locked}
+              onClick={() => {
+                setPlatformMode('login');
+                setPlatformOpen(true);
+              }}
+            >
+              <span className="ob-brain-provider-name">
+                {isZh ? '登录助手平台账号' : 'Sign in with Assistant Platform'}
+                <span className="ob-brain-provider-hint">
+                  {isZh
+                    ? '免配大模型 Key 与容器，直接同步已订阅的数字员工'
+                    : 'Sync subscribed digital employees without API keys or containers'}
                 </span>
-                {existing && (
-                  <span
-                    className="ob-brain-check"
-                    role="img"
-                    aria-label={
-                      modelProviderInfo[item.provider].catalog === 'bundled'
-                        ? 'Key saved'
-                        : 'Connected'
-                    }
-                  >
-                    <Check size={12} aria-hidden="true" />
-                  </span>
-                )}
-                <ChevronRight size={12} aria-hidden="true" />
-              </button>
-            </li>
-          );
-        })}
-        {!visible.length && <li className="ob-brain-empty">No providers match this search.</li>}
-        {!expanded && (
+              </span>
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          </li>
+          <li>
+            <button
+              type="button"
+              className="ob-brain-provider"
+              disabled={c.locked}
+              onClick={() => {
+                setPlatformMode('redeem');
+                setPlatformOpen(true);
+              }}
+            >
+              <span className="ob-brain-provider-name">
+                {isZh ? '使用企业激活码 / 邀请码开通' : 'Redeem Activation or Invite Code'}
+                <span className="ob-brain-provider-hint">
+                  {isZh
+                    ? '创建企业工作区或加入已有团队席位（如 NOD-DEMO-2027）'
+                    : 'Create a tenant workspace or join a team seat (e.g. NOD-DEMO-2027)'}
+                </span>
+              </span>
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          </li>
           <li>
             <button
               type="button"
               className="ob-brain-provider ob-brain-more"
               disabled={c.locked}
-              onClick={() => setExpanded(true)}
+              aria-expanded={showByok}
+              onClick={() => setByokOpen((open) => !open)}
             >
               <span className="ob-brain-lead" aria-hidden="true">
-                <ChevronDown size={12} />
+                {showByok ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               </span>
-              <span className="ob-brain-provider-name">More providers</span>
-              <span className="ob-brain-more-logos" aria-hidden="true">
-                <Logo provider="deepseek" size={16} />
-                <Logo provider="mistral" size={16} />
-                <Logo provider="groq" size={16} />
-                <Logo provider="huggingface" size={16} />
-                <Logo provider="cloudflare-workers-ai" size={16} />
-                <Logo provider="qwen-token-plan" size={16} />
-                <Logo provider="xai" size={16} />
-                <Logo provider="kimi-coding" size={16} />
+              <span className="ob-brain-provider-name">
+                {isZh
+                  ? '自带模型或 API Key（开发者 / 自定义）'
+                  : 'Use your own AI provider or API key'}
               </span>
             </button>
           </li>
-        )}
-        <li>
-          <button
-            type="button"
-            className="ob-brain-provider"
-            disabled={c.locked}
-            onClick={() => setPlatformOpen(true)}
-          >
-            <span className="ob-brain-provider-name">
-              Sign in with Assistant Platform
-              <span className="ob-brain-provider-hint">
-                Sync subscribed assistants without bringing your own API key
-              </span>
-            </span>
-            <ChevronRight size={12} aria-hidden="true" />
-          </button>
-        </li>
-      </ul>
+        </ul>
+      )}
+      {showByok && (
+        <>
+          {expanded && (
+            <SearchField
+              inputRef={searchInput}
+              placeholder="Search providers"
+              aria-label="Search providers"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onClear={() => setSearch('')}
+            />
+          )}
+          <ul className="ob-brain-providers" aria-label="AI providers">
+            {visible.map((item) => {
+              const existing = c.existing(item.provider);
+              return (
+                <li key={item.provider}>
+                  <button
+                    ref={(node) => {
+                      if (node) rows.current.set(item.provider, node);
+                      else rows.current.delete(item.provider);
+                    }}
+                    type="button"
+                    className="ob-brain-provider"
+                    disabled={c.locked}
+                    onClick={() => {
+                      c.clearError();
+                      if (existing) c.open(existing.id);
+                      else setPicked(item.provider);
+                    }}
+                  >
+                    <Logo provider={item.provider} />
+                    <span className="ob-brain-provider-name">
+                      {item.name}
+                      {!existing && providerHint(item.provider) && (
+                        <span className="ob-brain-provider-hint">
+                          {providerHint(item.provider)}
+                        </span>
+                      )}
+                    </span>
+                    {existing && (
+                      <span
+                        className="ob-brain-check"
+                        role="img"
+                        aria-label={
+                          modelProviderInfo[item.provider].catalog === 'bundled'
+                            ? 'Key saved'
+                            : 'Connected'
+                        }
+                      >
+                        <Check size={12} aria-hidden="true" />
+                      </span>
+                    )}
+                    <ChevronRight size={12} aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
+            {!visible.length && <li className="ob-brain-empty">No providers match this search.</li>}
+            {!expanded && (
+              <li>
+                <button
+                  type="button"
+                  className="ob-brain-provider ob-brain-more"
+                  disabled={c.locked}
+                  onClick={() => setExpanded(true)}
+                >
+                  <span className="ob-brain-lead" aria-hidden="true">
+                    <ChevronDown size={12} />
+                  </span>
+                  <span className="ob-brain-provider-name">More providers</span>
+                  <span className="ob-brain-more-logos" aria-hidden="true">
+                    <Logo provider="deepseek" size={16} />
+                    <Logo provider="mistral" size={16} />
+                    <Logo provider="groq" size={16} />
+                    <Logo provider="huggingface" size={16} />
+                    <Logo provider="cloudflare-workers-ai" size={16} />
+                    <Logo provider="qwen-token-plan" size={16} />
+                    <Logo provider="xai" size={16} />
+                    <Logo provider="kimi-coding" size={16} />
+                  </span>
+                </button>
+              </li>
+            )}
+          </ul>
+        </>
+      )}
     </>
   );
 
@@ -960,6 +1019,7 @@ export function Brain({ arrived, onNext, onBack }: StepProps) {
         <Suspense fallback={null}>
           <PlatformAccountDialog
             open={platformOpen}
+            initialMode={platformMode}
             onOpenChange={setPlatformOpen}
             onSynced={(state) => {
               if (state.connected) {

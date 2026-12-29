@@ -14,8 +14,10 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { Activity, Schedule, Task } from '../../shared/contracts';
+import type { PlatformAccountState } from '../../shared/platform-contracts';
 import { botEmojis, pickBotName, type BotOpenSource } from '../../shared/bot-profile';
 import { defaultNodClayAvatar, parseClayAvatar, pickBotClayAvatar } from '../../shared/clay-avatar';
+import { api } from '../lib/api';
 import { botActivity, botPath, botsChanged, toast, type Bot } from '../lib/bots';
 import { clayRoles } from '../lib/clay-avatar';
 import {
@@ -38,6 +40,7 @@ import { RemoveBotDialog } from './remove-bot-dialog';
 import { usePageData } from '../hooks/use-page-data';
 import { schedulesPath } from '../lib/schedule-reconciliation';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
+import { useLanguage } from '../hooks/use-language';
 import { desktopSettingsAvailable } from '../lib/desktop';
 const DesktopUpdateButton = lazy(() =>
   import('./desktop-update-button').then((module) => ({ default: module.DesktopUpdateButton })),
@@ -304,12 +307,36 @@ export function BotNav({
   onSettings(trigger: HTMLElement): void;
   rail?: boolean;
 }) {
+  const { tr } = useLanguage();
   const known = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ bot: Bot; point: { x: number; y: number } }>();
   const [editing, setEditing] = useState<Bot>();
   const [removing, setRemoving] = useState<Bot>();
   const [platformOpen, setPlatformOpen] = useState(false);
+  const [platformQuotaAlert, setPlatformQuotaAlert] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const loadPlatform = () => {
+      void api<PlatformAccountState>('/api/platform')
+        .then((account) => {
+          if (!active) return;
+          const quota = account.connected ? account.quotaPool : null;
+          setPlatformQuotaAlert(
+            Boolean(quota && (quota.warning80 || quota.tokensUsed >= quota.tokenQuotaMonthly)),
+          );
+        })
+        .catch(() => {
+          if (active) setPlatformQuotaAlert(false);
+        });
+    };
+    loadPlatform();
+    window.addEventListener('nod:bots-changed', loadPlatform);
+    return () => {
+      active = false;
+      window.removeEventListener('nod:bots-changed', loadPlatform);
+    };
+  }, []);
   const ids = bots.map((bot) => bot.id).join();
   const list = useRef<HTMLUListElement>(null);
   const rowTops = useRef(new Map<string, number>());
@@ -364,15 +391,20 @@ export function BotNav({
     if (!bot.managed) setMenu({ bot, point });
   };
   return (
-    <nav className="bot-nav" aria-label="Chats">
+    <nav className="bot-nav" aria-label={tr('Chats', '会话')}>
       <div className="bot-top">
-        <Button variant="ghost" size="icon" aria-label="New nod" onClick={() => newBot('sidebar')}>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={tr('New nod', '新建助手')}
+          onClick={() => newBot('sidebar')}
+        >
           <Plus size={16} aria-hidden="true" />
         </Button>
       </div>
       <Tooltip
         content={rail ? 'Nod' : undefined}
-        detail={nodLine || 'Ask me anything'}
+        detail={nodLine || tr('Ask me anything', '随时问我')}
         side="right"
       >
         <a
@@ -395,12 +427,12 @@ export function BotNav({
                   history={false}
                 />
               ) : (
-                nodLine || 'Ask me anything'
+                nodLine || tr('Ask me anything', '随时问我')
               )}
             </span>
           </span>
-          {nodWorking && <span className="sr-only">Working</span>}
-          {nodUnread && <span className="sr-only">Unread</span>}
+          {nodWorking && <span className="sr-only">{tr('Working', '处理中')}</span>}
+          {nodUnread && <span className="sr-only">{tr('Unread', '未读')}</span>}
           {nodUnread && <span className="bot-dot" aria-hidden="true" style={dotColor('')} />}
         </a>
       </Tooltip>
@@ -456,8 +488,8 @@ export function BotNav({
                             {bot.name}
                             {bot.managed
                               ? bot.subscriptionStatus === 'active'
-                                ? ' · 订阅'
-                                : ' · 到期'
+                                ? tr(' · Subscribed', ' · 订阅')
+                                : tr(' · Expired', ' · 到期')
                               : ''}
                           </span>
                           <span className={`bot-sub${isUnread ? ' bot-sub-unread' : ''}`}>
@@ -468,11 +500,15 @@ export function BotNav({
                             )}
                           </span>
                         </span>
-                        {bot.status === 'working' && <span className="sr-only">Working</span>}
-                        {bot.status === 'needs_you' && <span className="sr-only">Needs you</span>}
+                        {bot.status === 'working' && (
+                          <span className="sr-only">{tr('Working', '处理中')}</span>
+                        )}
+                        {bot.status === 'needs_you' && (
+                          <span className="sr-only">{tr('Needs you', '待你处理')}</span>
+                        )}
                         {isUnread && (
                           <span className="bot-dot" style={dotColor(bot.avatar)}>
-                            <span className="sr-only">Unread</span>
+                            <span className="sr-only">{tr('Unread', '未读')}</span>
                           </span>
                         )}
                       </a>
@@ -494,12 +530,26 @@ export function BotNav({
             onClick={link(item.path)}
           >
             <item.icon size={16} aria-hidden="true" />
-            <span>{item.label}</span>
+            <span>
+              {item.path === '/apps'
+                ? tr('Apps', '应用')
+                : item.path === '/channels'
+                  ? tr('Channels', '消息渠道')
+                  : item.path === '/artifacts'
+                    ? tr('Artifacts', '产物')
+                    : item.label}
+            </span>
           </a>
         ))}
         <button type="button" className="bot-foot-item" onClick={() => setPlatformOpen(true)}>
           <Blocks size={16} aria-hidden="true" />
-          <span>助手平台</span>
+          <span>{tr('Assistant Platform', '助手平台')}</span>
+          {platformQuotaAlert && (
+            <>
+              <span className="bot-dot" aria-hidden="true" />
+              <span className="sr-only">{tr('Quota warning', '额度预警')}</span>
+            </>
+          )}
         </button>
         <button
           type="button"
@@ -507,7 +557,7 @@ export function BotNav({
           onClick={(event) => onSettings(event.currentTarget)}
         >
           <Settings size={16} aria-hidden="true" />
-          <span>Settings</span>
+          <span>{tr('Settings', '设置')}</span>
         </button>
         {desktopSettingsAvailable() && (
           <Suspense fallback={null}>

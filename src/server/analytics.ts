@@ -534,17 +534,22 @@ const settings = (section: SettingsSection, operation: SettingsOperation): Analy
   properties: { section, operation },
 });
 const channel =
-  (operation: SettingsOperation | ((provider: 'telegram' | 'whatsapp') => SettingsOperation)) =>
+  (
+    operation:
+      SettingsOperation | ((provider: 'telegram' | 'whatsapp' | 'wechat') => SettingsOperation),
+  ) =>
   (request: FastifyRequest): AnalyticsEvent | undefined => {
     const provider = z
-      .enum(['telegram', 'whatsapp'])
+      .enum(['telegram', 'whatsapp', 'wechat'])
       .safeParse(
         (request.params as { provider?: string }).provider ??
           (request.routeOptions.url?.includes('/telegram/')
             ? 'telegram'
             : request.routeOptions.url?.includes('/whatsapp/')
               ? 'whatsapp'
-              : undefined),
+              : request.routeOptions.url?.includes('/wechat/')
+                ? 'wechat'
+                : undefined),
       ).data;
     if (!provider) return;
     return {
@@ -572,8 +577,10 @@ export const analyticsRoutes = new Map<
   ['POST /api/channel-settings/telegram/pairing', channel('connect_started')],
   ['POST /api/channel-settings/whatsapp/phone', channel('connect_started')],
   ['POST /api/channel-settings/whatsapp/pairing', channel('connect_started')],
+  ['POST /api/channel-settings/wechat/pairing', channel('connect_started')],
   ['POST /api/channel-settings/:provider/reconnect', channel('connect_started')],
   ['DELETE /api/channel-settings/whatsapp/pairing', channel('disconnect')],
+  ['DELETE /api/channel-settings/wechat/pairing', channel('disconnect')],
   ['DELETE /api/channel-settings/:provider', channel('disconnect')],
   ['POST /api/models/keys', settings('models', 'update')],
   ['POST /api/models/endpoints', settings('models', 'update')],

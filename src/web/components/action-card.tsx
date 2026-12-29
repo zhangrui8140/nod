@@ -5,6 +5,7 @@ import { ChoiceBadge, ChoiceCopy } from './choice';
 import { AlertCircle, ArrowDown, Check, LoaderCircle, X } from './common-icons';
 import { ServiceLogo } from './service-logo';
 import { Button } from './ui';
+import { useLanguage } from '../hooks/use-language';
 
 export function ActionCard({
   label,
@@ -129,6 +130,7 @@ function ApprovalStatus({
   sends?: boolean;
   notRun?: boolean;
 }) {
+  const { tr } = useLanguage();
   return (
     <span className="action-card-status" data-state={state} role="status">
       {state === 'working' && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
@@ -136,31 +138,34 @@ function ApprovalStatus({
       {state === 'declined' && <X size={16} aria-hidden="true" />}
       {state === 'working'
         ? sends
-          ? 'Sending…'
-          : 'Working…'
+          ? tr('Sending…', '正在发送…')
+          : tr('Working…', '正在处理…')
         : state === 'done'
           ? sends
-            ? 'Sent'
-            : 'Done'
+            ? tr('Sent', '已发送')
+            : tr('Done', '已完成')
           : state === 'declined'
-            ? 'Cancelled'
+            ? tr('Cancelled', '已取消')
             : notRun
-              ? 'Not run'
-              : 'Expired'}
+              ? tr('Not run', '未执行')
+              : tr('Expired', '已过期')}
     </span>
   );
 }
 
 function UncertainNote({ app }: { app: string }) {
+  const { tr } = useLanguage();
   return (
     <div className="action-card-note" role="status">
       <p className="action-card-note-title">
         <AlertCircle size={16} aria-hidden="true" />
-        May have run
+        {tr('May have run', '可能已执行')}
       </p>
       <p>
-        {app || 'The app'} didn’t confirm it, and Nod won’t retry it. Check {app || 'the app'}{' '}
-        before trying again.
+        {tr(
+          `${app || 'The app'} didn’t confirm it, and Nod won’t retry it. Check ${app || 'the app'} before trying again.`,
+          `${app || '该应用'} 未确认结果，Nod 不会自动重试。请在重试前先前往 ${app || '该应用'} 核实。`,
+        )}
       </p>
     </div>
   );
@@ -187,6 +192,7 @@ export function ApprovalChoiceCard({
   taskStopped = false,
   children,
 }: ApprovalProps) {
+  const { tr } = useLanguage();
   const id = useId();
   const { state, locked, error, answer } = useApproval(approval, disabled, onAnswer);
   const [stopping, setStopping] = useState(false);
@@ -194,7 +200,7 @@ export function ApprovalChoiceCard({
   const [stopError, setStopError] = useState('');
   const task = Boolean(onStopTask);
   const rows = task
-    ? [approval.title, 'Skip this step', 'Stop the task']
+    ? [approval.title, tr('Skip this step', '跳过此步骤'), tr('Stop the task', '停止任务')]
     : [approval.title, declineLabel(approval)];
   const ended =
     task &&
@@ -241,12 +247,12 @@ export function ApprovalChoiceCard({
               }}
             >
               <ChoiceBadge index={index} />
-              <ChoiceCopy label={stopping && index === 2 ? 'Stopping…' : label} />
+              <ChoiceCopy label={stopping && index === 2 ? tr('Stopping…', '正在停止…') : label} />
             </button>
           ))}
         </div>
       ) : (
-        <div className="choice-card-list" role="group" aria-label="Your answer">
+        <div className="choice-card-list" role="group" aria-label={tr('Your answer', '你的选择')}>
           <div className="choice-card-row choice-card-chosen">
             {(ended || state !== 'expired') && <ChoiceBadge index={chosen} on />}
             <ChoiceCopy

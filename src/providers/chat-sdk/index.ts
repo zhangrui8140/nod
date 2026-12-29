@@ -420,14 +420,20 @@ function channelConfiguration(env: Environment) {
   if (env.WHATSAPP_PHONE_NUMBER_ID && !/^\d+$/.test(env.WHATSAPP_PHONE_NUMBER_ID))
     whatsappMissing.push('WHATSAPP_PHONE_NUMBER_ID');
   if (env.WHATSAPP_POLICY_CONFIRMED !== 'true') whatsappMissing.push('WHATSAPP_POLICY_CONFIRMED');
-  return (['telegram', 'whatsapp'] as const).map((provider) => {
+  const wechatMissing: string[] = [];
+  return (['telegram', 'whatsapp', 'wechat'] as const).map((provider) => {
     const enabled = env[`${provider.toUpperCase()}_ENABLED`] === 'true';
-    const missing = provider === 'telegram' ? telegramMissing : whatsappMissing;
+    const missing =
+      provider === 'telegram'
+        ? telegramMissing
+        : provider === 'whatsapp'
+          ? whatsappMissing
+          : wechatMissing;
     return {
       provider,
       status: (!enabled
         ? 'disabled'
-        : missing.length
+        : provider === 'wechat' || missing.length
           ? 'setup_required'
           : 'configured') as MessagingChannel['status'],
       missing: enabled ? missing : [],
@@ -492,13 +498,24 @@ export function createChatSdkTransport(
     id: channel.provider,
     status: channel.status,
     missing: channel.missing,
-    accountId: channel.provider === 'telegram' ? telegramAccountId : env.WHATSAPP_PHONE_NUMBER_ID,
+    accountId:
+      channel.provider === 'telegram'
+        ? telegramAccountId
+        : channel.provider === 'whatsapp'
+          ? env.WHATSAPP_PHONE_NUMBER_ID
+          : undefined,
     allowedSenderIds: [
-      channel.provider === 'telegram' ? env.TELEGRAM_ALLOWED_USER_ID : env.WHATSAPP_ALLOWED_NUMBER,
+      channel.provider === 'telegram'
+        ? env.TELEGRAM_ALLOWED_USER_ID
+        : channel.provider === 'whatsapp'
+          ? env.WHATSAPP_ALLOWED_NUMBER
+          : env.WECHAT_ALLOWED_USER_ID,
     ].filter((value): value is string => Boolean(value)),
     ...(channel.provider === 'whatsapp'
       ? { supportsAttachments: true, replyWindowMs: 86400000, presenceMs: 20000 }
-      : { supportsAttachments: true, presenceMs: 3000 }),
+      : channel.provider === 'wechat'
+        ? { supportsAttachments: true, presenceMs: 4000 }
+        : { supportsAttachments: true, presenceMs: 3000 }),
   }));
   const error = (status: number, message: string): MessagingWebhookResult => ({
     status,

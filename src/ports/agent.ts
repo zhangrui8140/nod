@@ -14,6 +14,7 @@ import type {
 import type { ProactiveIssue } from '../shared/proactivity.ts';
 import type { ModelSelection } from '../shared/models.ts';
 import type { MemoryBrief } from './memory-recall.ts';
+import type { OfficeSpreadsheetSheetInput, ParsedOfficeDocument } from './office.ts';
 
 export interface ModelUsageObservation {
   type: 'model_usage';
@@ -237,6 +238,16 @@ export interface RuntimeContext {
   progress?(): void;
   holdProgress?<T>(work: () => Promise<T>): Promise<T>;
   publish(path: string, name?: string, artifact?: string): Promise<Artifact>;
+  publishGenerated?(input: {
+    name: string;
+    content?: string;
+    sheets?: OfficeSpreadsheetSheetInput[];
+    artifact?: string;
+  }): Promise<Artifact>;
+  readOfficeAttachment?(
+    file: { id: string; name: string; mimeType: string },
+    signal: AbortSignal,
+  ): Promise<ParsedOfficeDocument | null>;
   readAudio?(audio: AgentAudio, signal: AbortSignal): Promise<Uint8Array>;
   readAttachment?(
     file: { id: string; mimeType: string },

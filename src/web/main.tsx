@@ -1,10 +1,13 @@
 import { accessReady } from './bootstrap';
+import { initializeLanguage } from './lib/language-state';
 import { configureAnalytics } from './lib/analytics';
 import { sessionStore } from './lib/session';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, loadWorkspace } from './app';
 import { AppRoot } from './components/app-boundary';
+
+initializeLanguage();
 import './components/dialog.css';
 import './styles.css';
 import './components/tabs.css';

@@ -24,6 +24,7 @@ import {
   removeConnection,
 } from '../lib/secondary-pages';
 import { usePageData } from '../hooks/use-page-data';
+import { useLanguage } from '../hooks/use-language';
 import {
   analyticsForCurrentSession,
   appConnectionAnalytics,
@@ -74,6 +75,7 @@ export function Apps({
   configuration?: Configuration;
   onAsk(text: string): void;
 }) {
+  const { tr } = useLanguage();
   const {
     data: connections,
     error: loadError,
@@ -587,7 +589,7 @@ export function Apps({
                     size="sm"
                     className="app-connect"
                     data-connect-service={key}
-                    aria-label={`Connect ${service.name}`}
+                    aria-label={tr(`Connect ${service.name}`, `连接 ${service.name}`)}
                     aria-busy={busy === `connect:${service.slug}`}
                     disabled={service.status === 'not_configured' || locked}
                     onClick={() =>
@@ -596,7 +598,9 @@ export function Apps({
                         : void connect(service, 'apps')
                     }
                   >
-                    {busy === `connect:${service.slug}` ? 'Opening…' : 'Connect'}
+                    {busy === `connect:${service.slug}`
+                      ? tr('Opening…', '正在打开…')
+                      : tr('Connect', '连接')}
                   </Button>
                 )
               }
@@ -619,13 +623,13 @@ export function Apps({
           onClick={(event) => openManualMcp(event.currentTarget)}
         >
           <Plus size={16} aria-hidden="true" />
-          Connect MCP
+          {tr('Connect MCP', '连接 MCP')}
         </Button>
       </header>
       {configuration && <SetupNotice configuration={configuration} />}
       {connectedApp && (
         <Notice kind="success" onDismiss={() => setConnectedApp('')}>
-          {connectedApp} connected.
+          {tr(`${connectedApp} connected.`, `${connectedApp} 已连接。`)}
           <div className="notice-actions">
             <Button
               variant="outline"
@@ -635,7 +639,7 @@ export function Apps({
                 navigate('/');
               }}
             >
-              Open chat
+              {tr('Open chat', '打开对话')}
             </Button>
           </div>
         </Notice>
@@ -646,14 +650,14 @@ export function Apps({
           {loadError}{' '}
           {!connections && (
             <Button variant="ghost" size="sm" disabled={loading} onClick={() => void refresh()}>
-              Retry
+              {tr('Retry', '重试')}
             </Button>
           )}
         </Notice>
       )}
       {!connections ? (
         loading ? (
-          <Loading label="Checking apps…" />
+          <Loading label={tr('Checking apps…', '正在检查应用…')} />
         ) : null
       ) : (
         <>
@@ -661,11 +665,11 @@ export function Apps({
             id={tabsId}
             panelId={`${tabsId}-panel`}
             className="apps-views"
-            label="App views"
+            label={tr('App views', '应用视图')}
             value={view}
             items={[
-              { value: 'all', label: 'All', count: groups.length },
-              { value: 'connected', label: 'Connected', count: connectedCount },
+              { value: 'all', label: tr('All', '全部'), count: groups.length },
+              { value: 'connected', label: tr('Connected', '已连接'), count: connectedCount },
             ]}
             onValueChange={(value) => {
               selectView(value);
@@ -676,8 +680,8 @@ export function Apps({
             <SearchField
               inputRef={appSearch}
               type="search"
-              aria-label="Search apps"
-              placeholder="Search apps"
+              aria-label={tr('Search apps', '搜索应用')}
+              placeholder={tr('Search apps', '搜索应用')}
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
@@ -690,18 +694,18 @@ export function Apps({
             />
             <SearchPicker
               multiple
-              triggerLabel="Categories"
+              triggerLabel={tr('Categories', '分类')}
               icon={<ListFilter size={16} aria-hidden="true" />}
               className="app-category-trigger"
               value={selectedCategories}
               options={categories.map((value) => ({ value, label: categoryLabel(value) }))}
               labels={{
-                choose: 'Filter by categories',
-                search: 'Search categories',
-                placeholder: 'Search categories',
-                clear: 'Clear category search',
-                list: 'App categories',
-                empty: 'No matching categories.',
+                choose: tr('Filter by categories', '按分类筛选'),
+                search: tr('Search categories', '搜索分类'),
+                placeholder: tr('Search categories', '搜索分类'),
+                clear: tr('Clear category search', '清除分类搜索'),
+                list: tr('App categories', '应用分类'),
+                empty: tr('No matching categories.', '没有匹配的分类。'),
               }}
               onChange={(values) => {
                 setSelectedCategories(values);
@@ -750,14 +754,14 @@ export function Apps({
               </Notice>
             )}
             {connected.length > 0 && (
-              <section className="apps-group" aria-label="Connected apps">
-                {view === 'all' && <h2 id="apps-connected">Connected</h2>}
+              <section className="apps-group" aria-label={tr('Connected apps', '已连接的应用')}>
+                {view === 'all' && <h2 id="apps-connected">{tr('Connected', '已连接')}</h2>}
                 {cards(connected)}
               </section>
             )}
             {view === 'all' && available.length > 0 && (
               <section className="apps-group" aria-labelledby="apps-available">
-                <h2 id="apps-available">More</h2>
+                <h2 id="apps-available">{tr('More', '更多应用')}</h2>
                 {cards(available.slice(0, visibleCount), true)}
                 {available.length > visibleCount && (
                   <div className="app-catalog-end" ref={catalogEnd} aria-hidden="true" />

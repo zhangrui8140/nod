@@ -18,7 +18,7 @@ import { languageText } from './communication.ts';
 import { ChannelMediaFailure, type ChannelMedia } from './channel-media.ts';
 import type { WorkAdmission } from './work-admission.ts';
 import type { LiveWork } from './activity.ts';
-import { MessagingConnectionError } from '../ports/messaging.ts';
+import { MessagingConnectionError, MessagingDeferredError } from '../ports/messaging.ts';
 import type {
   ChannelPairingRequest,
   InboundApproval,
@@ -38,6 +38,48 @@ import { pendingAnswerChoicesSql } from './answer-choices.ts';
 
 const replyCommand = /^\/(memory|context|usage)(?:@[A-Za-z0-9_]+)?$/i;
 const taskCommand = /^\/(tasks|status|stop|clear)(?:@[A-Za-z0-9_]+)?$/i;
+const switchCommand = /^\/switch(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]+))?$/i;
+
+export type SwitchAssistantOutcome = {
+  status: 'list' | 'switched' | 'not_found';
+  query?: string;
+  current: { id: string; name: string } | null;
+  available: Array<{ id: string; name: string; managed: boolean }>;
+};
+
+export function isChannelDeliverableAttachment(item: { name?: unknown; mimeType?: unknown }) {
+  const mime =
+    typeof item.mimeType === 'string'
+      ? item.mimeType.split(';')[0]?.trim().toLowerCase() || ''
+      : '';
+  if (mime === 'text/html' || mime === 'application/xhtml+xml') return false;
+  if (
+    (!mime || mime === 'application/octet-stream') &&
+    typeof item.name === 'string' &&
+    /\.html?$/i.test(item.name.trim())
+  )
+    return false;
+  return true;
+}
+
+export function formatSwitchCommandReply(result: SwitchAssistantOutcome): string {
+  if (result.status === 'switched') {
+    return result.current
+      ? `[已切换至：${result.current.name}] 后续消息将直接进入该助手会话（发送 /switch nod 可切回主助手）。`
+      : '[已切换至：Nod 主助手] 后续消息将进入主会话。';
+  }
+  const lines: string[] = [];
+  if (result.status === 'not_found' && result.query) {
+    lines.push(`未找到助手“${result.query}”。`);
+  }
+  lines.push(`当前直连：${result.current?.name ?? 'Nod 主助手'}`);
+  lines.push('0. Nod 主助手');
+  result.available.forEach((bot, index) => {
+    lines.push(`${index + 1}. ${bot.name}${bot.managed ? '（订阅）' : ''}`);
+  });
+  lines.push('发送 /switch 序号（或助手名称）即可切换。');
+  return lines.join('\n');
+}
 
 export async function channelReplyBot(
   client: Pick<Pool, 'query'>,
@@ -121,6 +163,7 @@ interface ChannelOptions {
     attachments?: Artifact[],
     onInserted?: () => void,
     stopSignal?: AbortSignal,
+    provider?: string,
   ) => Promise<string>;
   stopSignal?: () => AbortSignal;
   messageAccepted?: () => (channel: string) => void;
@@ -128,6 +171,7 @@ interface ChannelOptions {
     text: string,
     channel: string,
     replyToMessageId?: string,
+    provider?: string,
   ) => Promise<ChatConfirmationInput['answer']>;
   acceptApproval?: (
     client: PoolClient,
@@ -139,8 +183,10 @@ interface ChannelOptions {
       approved: boolean;
       label?: string;
       stopSignal?: AbortSignal;
+      provider?: string;
     },
   ) => Promise<void>;
+  switchAssistant?: (provider: string, query: string | null) => Promise<SwitchAssistantOutcome>;
   acceptInteraction?: (
     client: PoolClient,
     input: {
@@ -420,6 +466,16 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
   let lastError: string | null = null;
   let receiving = new AbortController();
   const pendingMedia = new Map<string, Promise<void>>();
+  const deferredThreads = new Map<
+    string,
+    { provider: string; accountId: string; threadId: string }
+  >();
+  const deferredKey = (provider: string, accountId: string, threadId: string) =>
+    JSON.stringify([provider, accountId, threadId]);
+  const clearDeferred = (provider: string, accountId: string, threadId: string) => {
+    if (deferredThreads.delete(deferredKey(provider, accountId, threadId)) && !running)
+      void drain();
+  };
   async function saveReply(
     client: PoolClient,
     sourceId: string,
@@ -851,6 +907,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
                   : approval.decline
                 : undefined,
             stopSignal: stop,
+            provider: channelId,
           });
           return 'recorded';
         },
@@ -914,6 +971,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         ).rowCount
       )
         return dropped('other_nod');
+      clearDeferred(channelId, accountId, threadId);
       const sourceId = `channel:${channelId}:${accountId}:${messageId}`;
       const recorded = (
         await pool.query('SELECT state FROM channel_inbox WHERE source_id=$1 AND owner_id=$2', [
@@ -1108,6 +1166,29 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         void drain();
         return;
       }
+      const switchMatch =
+        !hasMedia && options.switchAssistant ? switchCommand.exec(text.trim()) : null;
+      if (switchMatch && options.switchAssistant) {
+        if (closed || replacing || receiveSignal.aborted || !permitted(identity))
+          throw new Error('Channel configuration changed.');
+        const existing = await pool.query(
+          'SELECT 1 FROM channel_inbox WHERE source_id=$1 AND owner_id=$2',
+          [sourceId, ownerId],
+        );
+        if (!existing.rowCount) {
+          const outcome = await options.switchAssistant(channelId, switchMatch[1]?.trim() || null);
+          await transaction(
+            (client) =>
+              replyWithoutTurn(client, { ...identity, sourceId, threadId, sentAt, text }, () => ({
+                text: formatSwitchCommandReply(outcome),
+              })),
+            pool,
+          );
+        }
+        options.refresh?.();
+        void drain();
+        return;
+      }
       if (verificationReply && options.acceptVerification) {
         try {
           const target = replyToMessageId
@@ -1231,6 +1312,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     const channel = conversationChannel(pending);
     if (closed || replacing) return false;
     const permittedBeforeAnswer = permitted(pending);
+    if (permittedBeforeAnswer)
+      clearDeferred(pending.provider, pending.account_id, pending.thread_id);
     const latestOutbox = async (database: Pick<Pool, 'query'>) =>
       (
         await database.query<{ id: string | null; bot: boolean }>(
@@ -1239,11 +1322,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       WHERE i.owner_id=$1 AND i.channel=$2 AND i.thread_id=$3 AND o.state='sent'
         AND o.updated_at<=(SELECT created_at FROM channel_inbox WHERE source_id=$4 AND owner_id=$1)
       ORDER BY o.updated_at DESC LIMIT 1)
-      SELECT CASE WHEN m.hidden_at IS NULL AND ${activeRelaySql}
+      SELECT CASE WHEN m.hidden_at IS NULL AND (${activeRelaySql} OR (u.task_id IS NULL AND m.bot_id IS NOT NULL AND u.bot_id=m.bot_id))
         AND ${waitingTurnSql('u', 'question')} AND u.handoff_browser_id IS NULL
         AND NOT EXISTS(SELECT 1 FROM channel_inbox i WHERE i.owner_id=$1 AND i.channel=$2 AND i.thread_id=$3 AND i.state='submitted' AND i.created_at>l.updated_at)
         THEN m.id END AS id,
-        m.bot_id IS NOT NULL AS bot
+        (u.task_id IS NOT NULL AND m.bot_id IS NOT NULL) AS bot
       FROM latest l JOIN messages m ON m.id=l.message_id AND m.owner_id=$1
       LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
       LEFT JOIN tasks t ON t.id=u.task_id AND t.owner_id=u.owner_id`,
@@ -1253,6 +1336,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     const implicit =
       !pending.provider_reply_id &&
       !taskCommand.test(pending.text.trim()) &&
+      !switchCommand.test(pending.text.trim()) &&
       !/(?:^|\s)@/u.test(pending.text);
     const latest = !pending.provider_reply_id ? await latestOutbox(pool) : undefined;
     const replyToMessageId = pending.provider_reply_id
@@ -1286,7 +1370,9 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       (pending.provider_reply_id && !replyToMessageId) ||
       (!replyToMessageId && latest?.bot)
         ? undefined
-        : await options.answer?.(pending.text, channel, replyToMessageId).catch(() => undefined);
+        : await options
+            .answer?.(pending.text, channel, replyToMessageId, pending.provider)
+            .catch(() => undefined);
     let afterCommit: (() => Promise<void>) | undefined;
     const replyTargetChanged = Symbol('reply target changed');
     const submitted = await transaction(async (client) => {
@@ -1383,6 +1469,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           inserted = true;
         },
         stopSignal,
+        row.provider,
       );
       await options.attributeMediaUsage?.(client, row.media_usage_ids ?? [], turnId);
       await client.query(
@@ -1440,7 +1527,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       JOIN channel_inbox i ON i.channel=u.channel AND i.owner_id=m.owner_id AND i.created_at<=m.created_at
         AND (u.channel_source_id IS NULL OR i.source_id=u.channel_source_id)
       WHERE m.role='assistant' AND m.owner_id=$1 AND m.hidden_at IS NULL AND i.state<>'pending' AND u.channel<>'web'
-        AND m.bot_id IS NULL AND m.speaker_bot_id IS NULL AND NOT EXISTS (SELECT 1 FROM channel_outbox q WHERE q.message_id=m.id)
+        AND (m.bot_id IS NULL OR (u.task_id IS NULL AND m.bot_id=u.bot_id)) AND m.speaker_bot_id IS NULL AND NOT EXISTS (SELECT 1 FROM channel_outbox q WHERE q.message_id=m.id)
       ORDER BY m.id,(i.turn_id IS NOT DISTINCT FROM m.turn_id) DESC,i.received_at DESC,i.source_id
       ON CONFLICT(message_id) DO NOTHING`,
       [ownerId],
@@ -1455,11 +1542,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       CROSS JOIN LATERAL (SELECT lu.channel FROM messages lm
           JOIN turns lu ON lu.id=lm.turn_id AND lu.owner_id=lm.owner_id
           WHERE lm.owner_id=m.owner_id AND lm.thread_id=m.thread_id AND lm.role='user'
-            AND lm.bot_id IS NULL AND lm.created_at<=m.created_at
+            AND lm.bot_id IS NOT DISTINCT FROM m.bot_id AND lm.created_at<=m.created_at
           ORDER BY lm.created_at DESC,lm.id DESC LIMIT 1) owner
       JOIN channel_inbox i ON i.channel=owner.channel AND i.owner_id=m.owner_id AND i.created_at<=m.created_at
       WHERE m.role='assistant' AND m.owner_id=$1 AND m.hidden_at IS NULL AND i.state='submitted'
-        AND owner.channel<>'web' AND m.bot_id IS NULL
+        AND owner.channel<>'web' AND (m.bot_id IS NULL OR (u.task_id IS NULL AND m.bot_id=u.bot_id))
         AND (m.id IN (SELECT q.id FROM turns u CROSS JOIN LATERAL (SELECT q.id FROM messages q
               WHERE q.turn_id=u.id AND q.owner_id=u.owner_id AND q.role='assistant'
               ORDER BY q.created_at DESC,q.id DESC LIMIT 1) q
@@ -1489,10 +1576,16 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       `SELECT 1 FROM messages m JOIN channel_outbox o ON o.message_id=m.id
        WHERE m.id=$1 AND m.owner_id=$2 AND m.hidden_at IS NULL AND o.claim_id=$4 AND o.state=$5
        AND m.thread_id IS NOT DISTINCT FROM $3::uuid
-       AND (m.bot_id IS NULL OR EXISTS (
-         SELECT 1 FROM turns u JOIN tasks t ON t.id=u.task_id AND t.owner_id=u.owner_id
-         WHERE u.id=m.turn_id AND u.owner_id=m.owner_id
-           AND u.status IN ('waiting','failed') AND ${activeRelaySql}))
+       AND (m.bot_id IS NULL
+         OR (m.turn_id IS NULL AND EXISTS (
+           SELECT 1 FROM bots b WHERE b.id=m.bot_id AND b.owner_id=m.owner_id AND b.archived_at IS NULL))
+         OR EXISTS (
+           SELECT 1 FROM turns u JOIN bots b ON b.id=m.bot_id AND b.owner_id=m.owner_id AND b.archived_at IS NULL
+           WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.task_id IS NULL AND u.bot_id=m.bot_id)
+         OR EXISTS (
+           SELECT 1 FROM turns u JOIN tasks t ON t.id=u.task_id AND t.owner_id=u.owner_id
+           WHERE u.id=m.turn_id AND u.owner_id=m.owner_id
+             AND u.status IN ('waiting','failed') AND ${activeRelaySql}))
        AND (m.answer_choices IS NULL OR ${pendingAnswerChoicesSql})
        AND (m.thread_id IS NULL OR EXISTS (
          SELECT 1 FROM threads th WHERE th.id=m.thread_id AND th.owner_id=$2 AND th.archived_at IS NULL FOR SHARE))`,
@@ -1507,18 +1600,26 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     const unavailable = channels
       .filter((channel) => channel.available === false)
       .map((channel) => channel.id);
+    const deferredList = [...deferredThreads.values()];
     const claimId = randomUUID();
     const result = await pool.query<OutboxRow>(
       `WITH claimed AS (
       UPDATE channel_outbox SET state='preparing',claim_id=$2,updated_at=now() WHERE message_id=(
-        SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id JOIN messages m ON m.id=o.message_id WHERE o.state='pending' AND i.owner_id=$1 AND m.owner_id=$1 AND NOT(i.provider=ANY($3::text[])) ORDER BY m.created_at,m.id FOR UPDATE OF o SKIP LOCKED LIMIT 1
+        SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id JOIN messages m ON m.id=o.message_id WHERE o.state='pending' AND i.owner_id=$1 AND m.owner_id=$1 AND NOT(i.provider=ANY($3::text[])) AND NOT EXISTS (SELECT 1 FROM unnest($4::text[],$5::text[],$6::text[]) AS d(provider,account_id,thread_id) WHERE d.provider=i.provider AND d.account_id=i.account_id AND d.thread_id=i.thread_id) ORDER BY m.created_at,m.id FOR UPDATE OF o SKIP LOCKED LIMIT 1
       ) RETURNING message_id,source_id,presentation
     ) SELECT c.message_id,m.owner_id,m.thread_id AS message_thread_id,i.provider,i.account_id,i.sender_id,i.thread_id,m.text,m.attachments,m.reply_to_message_id,c.presentation,m.presentation AS message_presentation,m.answer_choices,(${pendingAnswerChoicesSql}) AS answer_choices_pending,
       (SELECT b.name FROM bots b WHERE b.id=COALESCE(m.speaker_bot_id,m.bot_id) AND b.owner_id=m.owner_id) AS speaker,
       EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.handoff_browser_id IS NOT NULL
         AND m.id=(SELECT id FROM messages WHERE turn_id=u.id AND owner_id=u.owner_id AND role='assistant' ORDER BY created_at DESC,id DESC LIMIT 1)) AS browser_handoff
       FROM claimed c JOIN channel_inbox i ON i.source_id=c.source_id JOIN messages m ON m.id=c.message_id`,
-      [ownerId, claimId, unavailable],
+      [
+        ownerId,
+        claimId,
+        unavailable,
+        deferredList.map((item) => item.provider),
+        deferredList.map((item) => item.accountId),
+        deferredList.map((item) => item.threadId),
+      ],
     );
     const row = result.rows[0];
     if (!row) return false;
@@ -1562,15 +1663,23 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       return true;
     }
     let attachments: MessagingAttachment[] | undefined;
+    let deliverableCount = 0;
+    const rawAttachments = Array.isArray(row.attachments) ? row.attachments : [];
+    const candidateAttachments = rawAttachments.filter((item) =>
+      isChannelDeliverableAttachment(
+        (item && typeof item === 'object' ? item : {}) as { name?: unknown; mimeType?: unknown },
+      ),
+    );
+    const filteredWorkbenchOnly = rawAttachments.length > 0 && candidateAttachments.length === 0;
     const canDeliverAttachments = channels.find(
       (channel) => channel.id === row.provider,
     )?.supportsAttachments;
-    if (row.attachments?.length) {
+    if (candidateAttachments.length) {
       try {
         const requested = z
           .array(z.object({ id: z.uuid() }))
           .min(1)
-          .parse(row.attachments);
+          .parse(candidateAttachments);
         const unique = [...new Map(requested.map((item) => [item.id, item])).values()];
         if (!options.resolveAttachments || !row.message_thread_id)
           throw new Error('Attachment delivery is unavailable.');
@@ -1580,12 +1689,15 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         );
         if (resolved.length !== unique.length)
           throw new Error('Attachment delivery is unavailable.');
-        if (canDeliverAttachments) attachments = resolved;
+        const deliverable = resolved.filter((item) => isChannelDeliverableAttachment(item));
+        deliverableCount = deliverable.length;
+        if (canDeliverAttachments && deliverable.length) attachments = deliverable;
       } catch (cause) {
         logFailure('channel_attachment_unavailable', cause);
         attachments = undefined;
       }
     }
+    const hasDeliverableAttachments = !filteredWorkbenchOnly && deliverableCount > 0;
     let text: string;
     let generated: string | undefined;
     try {
@@ -1596,7 +1708,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
                 ...row.presentation,
                 attachments: attachments
                   ? ('pending' as const)
-                  : row.attachments?.length
+                  : hasDeliverableAttachments
                     ? ('in_nod' as const)
                     : ('none' as const),
               }
@@ -1606,12 +1718,18 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       const visual = presentationSchema.safeParse(row.message_presentation);
       const fallback = visual.success ? channelText(presentationText(visual.data)).text : '';
       const choices = answerChoicesSchema.safeParse(row.answer_choices);
-      const question = generated ?? row.text;
+      const question =
+        generated ??
+        (row.text.trim()
+          ? row.text
+          : !row.presentation && rawAttachments.length > 0 && !hasDeliverableAttachments
+            ? '已在客户端更新工作台视图。'
+            : row.text);
       text = await channelReply(
         choices.success ? questionWithChoices(question, choices.data) : question,
         {
           threadId: row.message_thread_id,
-          hasAttachments: !row.presentation && Boolean(row.attachments?.length),
+          hasAttachments: !row.presentation && hasDeliverableAttachments,
           deliversAttachments: !row.presentation && Boolean(attachments),
           browserHandoff: row.browser_handoff,
           present: options.present,
@@ -1799,7 +1917,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         return true;
       }
       await pool.query(
-        `WITH sent AS (UPDATE channel_outbox SET state='sent',provider_message_id=$2,provider_message_ids=$3,approval_delivery=$5,claim_id=NULL,updated_at=now()
+        `WITH sent AS (UPDATE channel_outbox SET state='sent',provider_message_id=$2,provider_message_ids=$3,approval_delivery=$5,reason=NULL,claim_id=NULL,updated_at=now()
            WHERE message_id=$1 AND claim_id=$4 AND state='sending' RETURNING message_id)
          UPDATE messages m SET delivered_channel=$6 FROM sent WHERE m.id=sent.message_id AND m.owner_id=$7 AND m.turn_id IS NULL`,
         [
@@ -1814,6 +1932,19 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       );
     } catch (cause) {
       logFailure('channel_send_failed', cause);
+      if (cause instanceof MessagingDeferredError) {
+        deferredThreads.set(deferredKey(row.provider, row.account_id, row.thread_id), {
+          provider: row.provider,
+          accountId: row.account_id,
+          threadId: row.thread_id,
+        });
+        await pool.query(
+          `UPDATE channel_outbox SET state='pending',reason='awaiting_reply_context',claim_id=NULL,updated_at=now()
+           WHERE message_id=$1 AND claim_id=$2 AND state='sending'`,
+          [row.message_id, claimId],
+        );
+        return true;
+      }
       await pool.query(
         `UPDATE channel_outbox SET state=$3,reason=$4,claim_id=NULL,updated_at=now()
          WHERE message_id=$1 AND claim_id=$2 AND state='sending'`,
@@ -2191,6 +2322,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       transport = next;
       next.onInput?.(() => void drain());
       confirmedProgress.clear();
+      deferredThreads.clear();
       channels = next.channels.map((channel) => ({
         ...channel,
         allowedSenderIds: [...channel.allowedSenderIds],
@@ -2284,17 +2416,17 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     ownerChannel,
     status,
     react,
-    async pairing() {
+    async pairing(channelId?: string) {
       if (closed || replacing || !transport.pairing) throw new Error('QR pairing is unavailable.');
-      return transport.pairing();
+      return transport.pairing(channelId);
     },
-    async unlink() {
+    async unlink(channelId?: string) {
       if (closed || replacing) throw new Error('Channel configuration is unavailable.');
-      await transport.unlink?.();
+      await transport.unlink?.(channelId);
     },
-    async cancelPairing(pairingId: string, restart = false) {
+    async cancelPairing(pairingId: string, restart = false, channelId?: string) {
       if (closed || replacing) return false;
-      return (await transport.cancelPairing?.(pairingId, restart)) ?? false;
+      return (await transport.cancelPairing?.(pairingId, restart, channelId)) ?? false;
     },
   };
 }

@@ -1939,8 +1939,10 @@ export function createModelService(options: {
       id?: string;
       url: string;
       token: string;
-      modelIds: string[];
+      modelIds?: string[];
+      models?: Array<{ id: string; name?: string; supportsVision?: boolean }>;
       coordinatorModelId: string;
+      coordinatorSupportsVision?: boolean;
       selectCoordinatorIfUnset?: boolean;
     }) {
       await checkStorage();
@@ -1948,16 +1950,30 @@ export function createModelService(options: {
       if (!url) throw new ConnectionError('Invalid platform gateway URL.');
       const value: ModelCredential = { type: 'endpoint', url, key: input.token };
       remember(value);
-      const uniqueIds = [...new Set([input.coordinatorModelId, ...input.modelIds])];
-      const definitions: ModelDefinition[] = uniqueIds.map((modelId) => ({
+      const modelMeta = new Map<string, { name?: string; supportsVision: boolean }>();
+      modelMeta.set(input.coordinatorModelId, {
+        name: 'Nod Platform Coordinator',
+        supportsVision: Boolean(input.coordinatorSupportsVision),
+      });
+      for (const id of input.modelIds ?? []) {
+        if (!modelMeta.has(id)) modelMeta.set(id, { supportsVision: false });
+      }
+      for (const entry of input.models ?? []) {
+        modelMeta.set(entry.id, {
+          name: entry.name,
+          supportsVision: Boolean(entry.supportsVision),
+        });
+      }
+      const definitions: ModelDefinition[] = [...modelMeta.entries()].map(([modelId, meta]) => ({
         choice: {
           id: modelId,
           name:
-            modelId === input.coordinatorModelId
+            meta.name ||
+            (modelId === input.coordinatorModelId
               ? 'Nod Platform Coordinator'
-              : `Platform Assistant (${modelId.slice('assistant:'.length, 'assistant:'.length + 8)})`,
+              : `Platform Assistant (${modelId.slice('assistant:'.length, 'assistant:'.length + 8)})`),
           efforts: ['off', 'medium'],
-          images: false,
+          images: meta.supportsVision,
           contextWindow: 128_000,
           ownerPricing: 'free',
         },
@@ -1968,7 +1984,7 @@ export function createModelService(options: {
           provider: 'compatible',
           baseUrl: url,
           reasoning: false,
-          input: ['text'],
+          input: meta.supportsVision ? ['text', 'image'] : ['text'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 128_000,
           maxTokens: 8192,

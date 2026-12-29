@@ -52,17 +52,29 @@ export function combineMessagingTransports(
       if (!transport?.progress) throw new Error('Channel progress is unavailable.');
       await transport.progress(input);
     },
-    async pairing() {
-      const transport = transports.findLast((transport) => transport.pairing);
+    async pairing(channelId) {
+      const transport = channelId
+        ? forChannel(channelId)
+        : transports.findLast((item) => item.pairing);
       if (!transport?.pairing) throw new Error('QR pairing is unavailable.');
-      return transport.pairing();
+      return transport.pairing(channelId);
     },
-    async unlink() {
+    async unlink(channelId) {
+      if (channelId) {
+        await forChannel(channelId)?.unlink?.(channelId);
+        return;
+      }
       for (const transport of transports) await transport.unlink?.();
     },
-    async cancelPairing(pairingId, restart) {
-      const transport = transports.findLast((transport) => transport.cancelPairing);
-      return (await transport?.cancelPairing?.(pairingId, restart)) ?? false;
+    async cancelPairing(pairingId, restart, channelId) {
+      if (channelId)
+        return (
+          (await forChannel(channelId)?.cancelPairing?.(pairingId, restart, channelId)) ?? false
+        );
+      for (let index = transports.length - 1; index >= 0; index--) {
+        if (await transports[index].cancelPairing?.(pairingId, restart)) return true;
+      }
+      return false;
     },
     async close() {
       const results = await Promise.allSettled(transports.map((transport) => transport.close()));

@@ -351,6 +351,7 @@ let stopNotifications;
 let unreadBadge;
 let preferences = {
   theme: 'system',
+  language: 'system',
   notifications: false,
   notificationSound: false,
   launchAtLogin: false,
@@ -644,6 +645,18 @@ function showWslRecovery() {
   showWslStep(`${guidance} ${wslStartFailure}`, !steps);
 }
 
+async function isPlatformLiteSession() {
+  if (!engineReady || quitting) return false;
+  try {
+    const response = await engineRequest('/api/platform');
+    if (!response.ok) return false;
+    const account = await response.json();
+    return account?.connected === true;
+  } catch {
+    return false;
+  }
+}
+
 async function installWslOnce() {
   if (process.platform !== 'win32' || remoteConnection || quitting) return;
   if (!welcomePassed && !onboardingCompleted) return;
@@ -651,6 +664,10 @@ async function installWslOnce() {
   if (wslInstalledBeforeBoot) return showWslRecovery();
   if (wslInstall) return;
   wslInstall = (async () => {
+    if (await isPlatformLiteSession()) {
+      wslInstall = undefined;
+      return;
+    }
     const marker = await readWslInstall().catch(() => undefined);
     if (marker && !marker.readyAt && Date.parse(marker.installedAt) > bootedAt) {
       wslInstalled = true;
@@ -729,6 +746,10 @@ function remindWslOnce() {
   const window = [...engineWindows].find((item) => !item.isDestroyed() && item.isVisible());
   if (!window) return;
   wslReminder = (async () => {
+    if (await isPlatformLiteSession()) {
+      wslReminder = undefined;
+      return;
+    }
     const marker = await readWslInstall().catch(() => undefined);
     if (!marker || marker.trigger || marker.installedAt || marker.readyAt || marker.remindedAt)
       return;
@@ -935,7 +956,10 @@ function update(value) {
     delete status.details;
   for (const window of [setupWindow, engineWindow])
     if (window && !window.isDestroyed()) window.webContents.send('nod:status', status);
-  if (tray) tray.setToolTip(`Nod — ${status.phase === 'ready' ? 'Running' : status.message}`);
+  if (tray)
+    tray.setToolTip(
+      `Nod — ${status.phase === 'ready' ? menuText('Running', '运行中') : status.message}`,
+    );
   refreshTray();
   showDownloadProgress();
   updateReadinessNotice();
@@ -953,6 +977,20 @@ function showDownloadProgress() {
   if (!bounceWhenReady || downloading || !status.engineReady) return;
   bounceWhenReady = false;
   if (!foregroundWindow()) app.dock?.bounce('informational');
+}
+
+function resolvedLanguage() {
+  if (preferences.language === 'zh-CN' || preferences.language === 'en')
+    return preferences.language;
+  const preferred = app.getPreferredSystemLanguages?.() ?? [];
+  const locales = app.getLocale ? [...preferred, app.getLocale()] : preferred;
+  return locales.some((value) => typeof value === 'string' && value.toLowerCase().startsWith('zh'))
+    ? 'zh-CN'
+    : 'en';
+}
+
+function menuText(en, zh) {
+  return resolvedLanguage() === 'zh-CN' ? zh : en;
 }
 
 function publicPreferences() {
@@ -998,6 +1036,7 @@ function publishPreferences() {
 function applyPreferences(saved) {
   preferences = {
     theme: saved.theme,
+    language: saved.language ?? 'system',
     notifications: saved.notifications,
     notificationSound: saved.notificationSound,
     launchAtLogin: saved.launchAtLogin,
@@ -1005,6 +1044,12 @@ function applyPreferences(saved) {
   };
   nativeTheme.themeSource = saved.theme;
   publishPreferences();
+  refreshApplicationMenu();
+  refreshUpdateMenu();
+  if (tray)
+    tray.setToolTip(
+      `Nod — ${status.phase === 'ready' ? menuText('Running', '运行中') : status.message}`,
+    );
   synchronizeNotifications();
   updateReadinessNotice();
   holdAwake();
@@ -2774,7 +2819,14 @@ async function transferWelcome() {
 async function saveRendererSettings(event, value) {
   if (!isSetup(event) && !isEngine(event)) throw new Error('This action is unavailable.');
   if (quitting) throw new Error('Nod is closing.');
-  const allowed = ['theme', 'notifications', 'notificationSound', 'launchAtLogin', 'keepAwake'];
+  const allowed = [
+    'theme',
+    'language',
+    'notifications',
+    'notificationSound',
+    'launchAtLogin',
+    'keepAwake',
+  ];
   if (isEngine(event) && value?.onboardingCompleted === true && Object.keys(value).length === 1) {
     if (!remoteConnection) await reconcileLocalSetup(true);
     else if (!(await accountSetupComplete()))
@@ -3078,26 +3130,97 @@ function waitForMacInstaller() {
 
 function updateMenuLabel() {
   return macInstallerBusy
-    ? 'Waiting for update installer…'
+    ? menuText('Waiting for update installer…', '正在等待更新安装器…')
     : updatePhase === 'downloading' && updateProgress !== undefined
-      ? `Downloading update… ${updateProgress}%`
+      ? menuText(`Downloading update… ${updateProgress}%`, `正在下载更新… ${updateProgress}%`)
       : {
-          checking: 'Checking for updates…',
-          preparing: 'Preparing update…',
-          downloading: 'Downloading update…',
-        }[updatePhase] || (updateFailure ? 'Update Failed. Try Again…' : 'Check for Updates…');
+          checking: menuText('Checking for updates…', '正在检查更新…'),
+          preparing: menuText('Preparing update…', '正在准备更新…'),
+          downloading: menuText('Downloading update…', '正在下载更新…'),
+        }[updatePhase] ||
+        (updateFailure
+          ? menuText('Update Failed. Try Again…', '更新失败，点击重试…')
+          : menuText('Check for Updates…', '检查更新…'));
 }
 
 function restartMenuLabel() {
-  return updates?.ready ? `Restart to update to ${updates.ready.version}…` : 'Restart to update…';
+  return updates?.ready
+    ? menuText(
+        `Restart to update to ${updates.ready.version}…`,
+        `重启以更新到 ${updates.ready.version}…`,
+      )
+    : menuText('Restart to update…', '重启以更新…');
 }
 
 function trayStatus() {
-  if (remoteConnection) return 'Connected to your server';
-  if (status.phase === 'error') return 'Nod needs attention';
-  if (status.phase === 'updating') return 'Nod is updating';
-  if (status.phase !== 'ready' || !engineReady) return 'Nod is starting';
-  return engineWorking ? 'Nod is working' : 'Nod is on';
+  if (remoteConnection) return menuText('Connected to your server', '已连接到服务器');
+  if (status.phase === 'error') return menuText('Nod needs attention', 'Nod 需要处理');
+  if (status.phase === 'updating') return menuText('Nod is updating', 'Nod 正在更新');
+  if (status.phase !== 'ready' || !engineReady) return menuText('Nod is starting', 'Nod 正在启动');
+  return engineWorking
+    ? menuText('Nod is working', 'Nod 正在运行任务')
+    : menuText('Nod is on', 'Nod 已开启');
+}
+
+function refreshApplicationMenu() {
+  if (quitting || !Menu?.setApplicationMenu) return;
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: 'Nod',
+        submenu: [
+          { role: 'about' },
+          {
+            label: menuText('Settings…', '设置…'),
+            accelerator: 'CmdOrCtrl+,',
+            click: () => showSettings(),
+          },
+          { label: menuText('Report bug…', '报告问题…'), click: showFeedback },
+          {
+            id: 'desktop-update',
+            label: updateMenuLabel(),
+            enabled: Boolean(updates) && !checkingUpdates && !macInstallerBusy,
+            click: () => void checkForUpdates(),
+          },
+          {
+            id: 'desktop-restart',
+            label: restartMenuLabel(),
+            visible: Boolean(updates?.ready),
+            enabled: Boolean(updates?.ready) && !checkingUpdates && !macInstallerBusy,
+            click: () => void checkForUpdates(true, true),
+          },
+          { label: menuText('Replay onboarding…', '重新运行引导…'), click: replayOnboarding },
+          {
+            id: 'remove-local-data',
+            label: menuText('Remove all data…', '清除所有数据…'),
+            click: () => void removeAllData(),
+          },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { label: menuText('Turn Off Nod', '关闭 Nod'), click: () => void turnOff() },
+          { label: menuText('Close Nod', '退出 Nod'), accelerator: 'CmdOrCtrl+Q', click: closeApp },
+        ],
+      },
+      { label: menuText('Edit', '编辑'), role: 'editMenu' },
+      {
+        label: menuText('View', '视图'),
+        submenu: [
+          { role: 'reload' },
+          ...(!app.isPackaged ? [{ role: 'forceReload' }, { role: 'toggleDevTools' }] : []),
+          { type: 'separator' },
+          { role: 'resetZoom' },
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { type: 'separator' },
+          { role: 'togglefullscreen' },
+        ],
+      },
+      { label: menuText('Window', '窗口'), role: 'windowMenu' },
+    ]),
+  );
 }
 
 function refreshTray() {
@@ -3107,16 +3230,16 @@ function refreshTray() {
     ...(waiting?.next
       ? [
           {
-            label: `Next: ${waiting.next.title.slice(0, 40)} ${runTime(waiting.next.at)}`,
+            label: `${menuText('Next', '下一项')}: ${waiting.next.title.slice(0, 40)} ${runTime(waiting.next.at)}`,
             enabled: false,
           },
         ]
       : []),
     { type: 'separator' },
-    { label: 'Open Nod', click: showEngine },
-    { label: 'Settings…', click: () => showSettings() },
+    { label: menuText('Open Nod', '打开 Nod'), click: showEngine },
+    { label: menuText('Settings…', '设置…'), click: () => showSettings() },
     {
-      label: 'Report bug…',
+      label: menuText('Report bug…', '报告问题…'),
       click: process.platform === 'win32' ? showStartupFeedback : showFeedback,
     },
     {
@@ -3131,10 +3254,10 @@ function refreshTray() {
       click: () => void checkForUpdates(true, true),
     },
     ...(process.platform === 'win32'
-      ? [{ label: 'Replay onboarding…', click: replayOnboarding }]
+      ? [{ label: menuText('Replay onboarding…', '重新运行引导…'), click: replayOnboarding }]
       : []),
     { type: 'separator' },
-    { label: 'Turn Off Nod', click: () => void turnOff() },
+    { label: menuText('Turn Off Nod', '关闭 Nod'), click: () => void turnOff() },
   ];
   const key = JSON.stringify(items.map(({ label, enabled, visible }) => [label, enabled, visible]));
   if (key === trayKey) return;
@@ -4343,59 +4466,7 @@ else {
       image.setTemplateImage(true);
       tray = new Tray(image);
       if (process.platform !== 'darwin') tray.on('click', showEngine);
-      Menu.setApplicationMenu(
-        Menu.buildFromTemplate([
-          {
-            label: 'Nod',
-            submenu: [
-              { role: 'about' },
-              { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => showSettings() },
-              { label: 'Report bug…', click: showFeedback },
-              {
-                id: 'desktop-update',
-                label: 'Check for Updates…',
-                enabled: Boolean(updates) && !macInstallerBusy,
-                click: () => void checkForUpdates(),
-              },
-              {
-                id: 'desktop-restart',
-                label: 'Restart to update…',
-                visible: false,
-                enabled: Boolean(updates?.ready) && !macInstallerBusy,
-                click: () => void checkForUpdates(true, true),
-              },
-              { label: 'Replay onboarding…', click: replayOnboarding },
-              {
-                id: 'remove-local-data',
-                label: 'Remove all data…',
-                click: () => void removeAllData(),
-              },
-              { type: 'separator' },
-              { role: 'hide' },
-              { role: 'hideOthers' },
-              { role: 'unhide' },
-              { type: 'separator' },
-              { label: 'Turn Off Nod', click: () => void turnOff() },
-              { label: 'Close Nod', accelerator: 'CmdOrCtrl+Q', click: closeApp },
-            ],
-          },
-          { role: 'editMenu' },
-          {
-            label: 'View',
-            submenu: [
-              { role: 'reload' },
-              ...(!app.isPackaged ? [{ role: 'forceReload' }, { role: 'toggleDevTools' }] : []),
-              { type: 'separator' },
-              { role: 'resetZoom' },
-              { role: 'zoomIn' },
-              { role: 'zoomOut' },
-              { type: 'separator' },
-              { role: 'togglefullscreen' },
-            ],
-          },
-          { role: 'windowMenu' },
-        ]),
-      );
+      refreshApplicationMenu();
       refreshUpdateMenu();
       disposeArtifactFiles = registerArtifactFileHandlers({
         isEngine,
@@ -4618,6 +4689,7 @@ else {
             (key) =>
               ![
                 'theme',
+                'language',
                 'notifications',
                 'notificationSound',
                 'launchAtLogin',

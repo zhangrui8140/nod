@@ -33,6 +33,7 @@ import { Button, Loading, Notice } from '../components/ui';
 import { MessageText } from '../components/message';
 import { focusMessage, botPath } from '../lib/bots';
 import { usePageData } from '../hooks/use-page-data';
+import { useLanguage } from '../hooks/use-language';
 import { captureAnalytics } from '../lib/analytics';
 import { desktopRuntimeAvailable } from '../lib/desktop';
 import { formatDateTime, useDateFormat } from '../lib/date-format';
@@ -436,6 +437,7 @@ export function Scheduled({
   onAsk(text: string): void;
   activity?: Activity[];
 }) {
+  const { tr } = useLanguage();
   const schedules = usePageData<Schedule[]>('/api/schedules');
   const tasks = usePageData<Task[]>('/api/tasks');
   const finished = (tasks.data ?? []).filter(closed);
@@ -467,14 +469,17 @@ export function Scheduled({
       <header className="page-heading secondary-heading">
         <div className="secondary-heading-actions">
           <Button variant="ghost" size="sm" onClick={() => onAsk('Show my rules')}>
-            Rules
+            {tr('Rules', '规则')}
           </Button>
           {!empty && <NewPlan onAsk={onAsk} />}
         </div>
       </header>
       {desktopRuntimeAvailable() && (
         <p className="schedule-computer-note">
-          Scheduled tasks don't run while your computer is off or asleep.
+          {tr(
+            "Scheduled tasks don't run while your computer is off or asleep.",
+            '电脑关机或休眠期间定时任务不会运行。',
+          )}
         </p>
       )}
       {schedules.error && (
@@ -494,7 +499,7 @@ export function Scheduled({
         />
       )}
       {!schedules.data ? (
-        schedules.loading && <Pending label="Loading schedules…" />
+        schedules.loading && <Pending label={tr('Loading schedules…', '正在加载定时任务…')} />
       ) : (
         <>
           {upcoming.length ? (
@@ -514,21 +519,25 @@ export function Scheduled({
                 <CalendarClock size={18} />
               </span>
               <div className="schedule-empty-text">
-                <h2 id="schedule-empty-title">Create your first schedule</h2>
+                <h2 id="schedule-empty-title">
+                  {tr('Create your first schedule', '创建第一个定时任务')}
+                </h2>
                 <p>
-                  Set up a reminder, a regular summary or a check-in. Nod will help you work out
-                  what to do and when.
+                  {tr(
+                    'Set up a reminder, a regular summary or a check-in. Nod will help you work out what to do and when.',
+                    '设置提醒、定期摘要或跟进检查。Nod 会帮你安排具体内容与执行时间。',
+                  )}
                 </p>
               </div>
               <NewPlan onAsk={onAsk} />
             </section>
           ) : (
-            <p className="muted">No upcoming schedules.</p>
+            <p className="muted">{tr('No upcoming schedules.', '暂无即将执行的定时任务。')}</p>
           )}
           {inactive.length > 0 && (
             <details className="schedule-inactive" ref={inactiveGroup} open={showInactiveByDefault}>
               <summary>
-                Inactive <span>{inactive.length}</span>
+                {tr('Inactive', '未启用')} <span>{inactive.length}</span>
                 <ChevronDown size={16} aria-hidden="true" />
               </summary>
               <div className="schedule-list">
@@ -555,7 +564,7 @@ export function Scheduled({
       {finished.length > 0 && (
         <details className="schedule-inactive">
           <summary>
-            Finished <span>{finished.length}</span>
+            {tr('Finished', '已完成')} <span>{finished.length}</span>
             <ChevronDown size={16} aria-hidden="true" />
           </summary>
           <div className="saved-plan-list">

@@ -5,6 +5,7 @@ import { api, errorMessage } from '../lib/api';
 import { Check, LoaderCircle } from './icons';
 import { Checkbox } from './check-controls';
 import { Button, Notice } from './ui';
+import { useLanguage } from '../hooks/use-language';
 
 export type WhatsAppSetupStep = 'start' | 'link' | 'linked' | 'hello' | 'done' | 'reconnect';
 
@@ -81,6 +82,7 @@ export function WhatsAppSetup({
   onStep?(step: WhatsAppSetupStep): void;
   lastMessageAt?: string | null;
 }) {
+  const { tr } = useLanguage();
   const [policy, setPolicy] = useState(false);
   const [phoneUrl, setPhoneUrl] = useState<string | null>(null);
   const [link, setLink] = useState<ChannelLinkStatus>();
@@ -275,11 +277,11 @@ export function WhatsAppSetup({
       </span>
       {onDisconnect && (
         <Button type="button" variant="ghost" disabled={busy || restarting} onClick={onDisconnect}>
-          Disconnect
+          {tr('Disconnect', '断开连接')}
         </Button>
       )}
       <Button type="button" onClick={onDone}>
-        Done
+        {tr('Done', '完成')}
       </Button>
     </div>
   );
@@ -319,7 +321,9 @@ export function WhatsAppSetup({
           </label>
           <div className="channel-wizard-actions">
             <Button type="submit" disabled={busy || !ready || !policy}>
-              {busy ? 'Preparing connection…' : 'Show QR code'}
+              {busy
+                ? tr('Preparing connection…', '正在准备连接…')
+                : tr('Show QR code', '显示二维码')}
             </Button>
           </div>
           {onCloud && (

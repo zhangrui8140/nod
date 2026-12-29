@@ -26,6 +26,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { IntegrationFile } from '../ports/integrations.ts';
+import type { OfficeDocuments, OfficeSpreadsheetSheetInput } from '../ports/office.ts';
 import type { Trash } from '../ports/trash.ts';
 import { fileBytes, fileMimeType } from '../shared/files.ts';
 import { workspaceFileReference } from './integration-files.ts';
@@ -34,7 +35,9 @@ import { addKeepOut, removeKeepOut } from './keep-out.ts';
 import { assertStartedByOwner as startedByOwner } from './owner-started.ts';
 
 const readBytes = 256 * 1024;
+const officeReadBytes = 16 * 1024 * 1024;
 const writeBytes = 1024 * 1024;
+const spreadsheetWriteBytes = 10 * 1024 * 1024;
 const listLimit = 500;
 const batchLimit = 200;
 const statBatch = 100;
@@ -66,7 +69,13 @@ function localFileSchemas(absolute: ReturnType<typeof absolutePath>) {
   });
   return {
     LOCAL_FILES_LIST: onePath,
-    LOCAL_FILES_READ: observation,
+    LOCAL_FILES_READ: observation
+      .extend({
+        sheet: z.string().trim().min(1).max(120).optional(),
+        maxRows: z.number().int().min(1).max(1000).optional(),
+        maxPages: z.number().int().min(1).max(100).optional(),
+      })
+      .strict(),
     LOCAL_FILES_IMPORT: observation,
     LOCAL_FILES_CREATE_FOLDER: onePath,
     LOCAL_FILES_MOVE: z
@@ -82,6 +91,35 @@ function localFileSchemas(absolute: ReturnType<typeof absolutePath>) {
       .object({
         path: absolute,
         text: z.string().max(writeBytes),
+        overwrite: z.boolean().optional(),
+      })
+      .strict(),
+    LOCAL_FILES_WRITE_SPREADSHEET: z
+      .object({
+        path: absolute.refine(
+          (value) => /\.(xlsx|csv)$/i.test(value),
+          'Spreadsheet path must end with .xlsx or .csv.',
+        ),
+        sheets: z
+          .array(
+            z
+              .object({
+                name: z.string().trim().min(1).max(60).optional(),
+                columns: z.array(z.string().max(200)).max(200).optional(),
+                rows: z
+                  .array(
+                    z
+                      .array(
+                        z.union([z.string().max(4000), z.number().finite(), z.boolean(), z.null()]),
+                      )
+                      .max(200),
+                  )
+                  .max(10_000),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(20),
         overwrite: z.boolean().optional(),
       })
       .strict(),
@@ -235,7 +273,13 @@ export function localFileRules(
 export function createLocalFiles(
   pool: Pool,
   ownerId: string,
-  options: { dataRoot: string; home?: string; trash?: Trash; available?: boolean },
+  options: {
+    dataRoot: string;
+    home?: string;
+    trash?: Trash;
+    available?: boolean;
+    office?: OfficeDocuments;
+  },
 ) {
   const available = options.available ?? true;
   const home = options.home ?? homedir();
@@ -631,6 +675,10 @@ export function createLocalFiles(
   type Input = {
     path: string;
     version?: string;
+    sheet?: string;
+    maxRows?: number;
+    maxPages?: number;
+    sheets: OfficeSpreadsheetSheetInput[];
     moves: Array<{ from: string; to: string }>;
     paths: string[];
     text: string;
@@ -764,6 +812,19 @@ export function createLocalFiles(
     }
     if (action === 'LOCAL_FILES_READ') {
       const path = await target(input.path);
+      const structuredSpreadsheet =
+        /\.(csv|tsv)$/i.test(path) && (input.sheet !== undefined || input.maxRows !== undefined);
+      if (options.office && (/\.(xlsx|xls|ods|pdf|docx)$/i.test(path) || structuredSpreadsheet)) {
+        const { size, bytes } = await readFile(path, officeReadBytes, input.version, true);
+        const parsed = await options.office.parseDocument({
+          name: nodePath.basename(path),
+          bytes,
+          sheet: input.sheet,
+          maxRows: input.maxRows,
+          maxPages: input.maxPages,
+        });
+        return { path, size, ...parsed };
+      }
       const { size, bytes } = await readFile(path, readBytes, input.version);
       const truncated = size > readBytes;
       if (bytes.includes(0)) return { path, size, binary: true };
@@ -772,6 +833,28 @@ export function createLocalFiles(
         size,
         text: new TextDecoder().decode(bytes, { stream: truncated }),
         ...(truncated ? { truncated } : {}),
+      };
+    }
+    if (action === 'LOCAL_FILES_WRITE_SPREADSHEET') {
+      if (!options.office) {
+        throw new IntegrationError('Spreadsheet generation is unavailable.', 503);
+      }
+      const path = await destination(input.path);
+      const previous = await regularFile(path);
+      if (previous && !input.overwrite)
+        throw new IntegrationError(`${path} already exists. Set overwrite to replace it.`, 409);
+      const format = /\.csv$/i.test(path) ? 'csv' : 'xlsx';
+      const data = await options.office.buildSpreadsheet({ format, sheets: input.sheets });
+      if (data.byteLength > spreadsheetWriteBytes) {
+        throw new IntegrationError('The generated spreadsheet must be at most 10 MB.');
+      }
+      const previousVersion = await replace(path, data, previous, keep, signal);
+      await quarantine(path);
+      return {
+        written: path,
+        format,
+        sheets: input.sheets.length,
+        ...(previousVersion ? { previousVersion } : {}),
       };
     }
     if (action === 'LOCAL_FILES_IMPORT') {

@@ -14,7 +14,12 @@ import { channelConnected } from '../src/server/phone-offer.ts';
 import { createCommunication } from '../src/server/communication.ts';
 import { locksTable } from '../src/server/locks.ts';
 import { createChatSdkTransport } from '../src/providers/chat-sdk/index.ts';
-import { MessagingAttachmentError, type MessagingTransport } from '../src/ports/messaging.ts';
+import {
+  MessagingAttachmentError,
+  MessagingConnectionError,
+  MessagingDeferredError,
+  type MessagingTransport,
+} from '../src/ports/messaging.ts';
 import { telegramAttachments, telegramMessage } from '../src/providers/chat-sdk/telegram.ts';
 import {
   createWhatsAppLinkedTransport,
@@ -22,6 +27,21 @@ import {
   nodMessageId,
   type WhatsAppDrop,
 } from '../src/providers/chat-sdk/whatsapp.ts';
+import {
+  createWeChatLinkedTransport,
+  decryptWeChatMedia,
+  detectVoiceFormat,
+  encryptWeChatMedia,
+  parseWeChatAesKey,
+  splitWeChatMessage,
+  type WeChatDrop,
+} from '../src/providers/chat-sdk/wechat.ts';
+import { wechatText } from '../src/providers/chat-sdk/format.ts';
+import { createChatSdkSetupVerifier } from '../src/providers/chat-sdk/settings.ts';
+import {
+  channelConnectionObservations,
+  managedChannelEnvironment,
+} from '../src/server/channel-settings.ts';
 import { combineMessagingTransports } from '../src/providers/chat-sdk/combined.ts';
 import { createChannelSessionStore } from '../src/server/channel-session.ts';
 import { createChannelMedia } from '../src/server/channel-media.ts';
@@ -7030,3 +7050,786 @@ test(
     assert.deepEqual(seenSignals, [true, true]);
   },
 );
+
+function memoryChannelSessionStore() {
+  const slots = new Map<string, string>();
+  return {
+    slots,
+    store: {
+      async open() {
+        return {
+          async get(slot: string) {
+            return slots.get(slot);
+          },
+          async set(entries: Record<string, string | null>) {
+            for (const [key, value] of Object.entries(entries)) {
+              if (value === null) slots.delete(key);
+              else slots.set(key, value);
+            }
+          },
+          async clear() {
+            slots.clear();
+          },
+          async close() {},
+        };
+      },
+    },
+  };
+}
+
+test('WeChat AES key parsing, media crypto, formatting and message splitting handle all iLink encodings', () => {
+  const rawKey = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+  assert.deepEqual(parseWeChatAesKey('00112233445566778899aabbccddeeff'), rawKey);
+  assert.deepEqual(parseWeChatAesKey(rawKey.toString('base64')), rawKey);
+  assert.deepEqual(
+    parseWeChatAesKey(Buffer.from('00112233445566778899aabbccddeeff', 'utf8').toString('base64')),
+    rawKey,
+  );
+  assert.throws(() => parseWeChatAesKey('invalid-key'));
+
+  const payload = Buffer.from('synthetic wechat attachment payload', 'utf8');
+  const encrypted = encryptWeChatMedia(payload, rawKey);
+  assert.notDeepEqual(encrypted, payload);
+  assert.deepEqual(decryptWeChatMedia(encrypted, rawKey), payload);
+
+  assert.equal(
+    wechatText('**Hello** [Nod](https://example.com) and `code`'),
+    'Hello Nod (https://example.com) and code',
+  );
+  assert.equal(wechatText('# Daily Brief'), '【Daily Brief】');
+  assert.equal(wechatText('- First\n- Second'), '• First\n• Second');
+  assert.equal(
+    wechatText('Intro\n\n```ts\nconst x = 1;\n```\n\nDone'),
+    'Intro\n\n───\nconst x = 1;\n───\n\nDone',
+  );
+  const parts = splitWeChatMessage(`${'a'.repeat(120)}\n\n${'b'.repeat(120)}`, 150);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0], 'a'.repeat(120));
+  assert.equal(parts[1], 'b'.repeat(120));
+});
+
+test('WeChat linked transport completes QR login, filters non-owner/bot messages, sends replies and uploads encrypted media', async () => {
+  const { slots, store } = memoryChannelSessionStore();
+  const drops: WeChatDrop[] = [];
+  const sentPayloads: Array<Record<string, unknown>> = [];
+  const typingCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let statusCalls = 0;
+  let updateCalls = 0;
+  let uploadedCiphertext: Buffer | undefined;
+  let uploadedAesKeyHex = '';
+  const inboundKey = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
+  const inboundImagePlain = Buffer.from('synthetic-image-bytes', 'utf8');
+  const inboundImageCipher = encryptWeChatMedia(inboundImagePlain, inboundKey);
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/ilink/bot/get_bot_qrcode')) {
+      return Response.json({
+        qrcode: 'qr-synthetic-1',
+        qrcode_img_content: 'https://liteapp.weixin.qq.com/q/synthetic-qr',
+      });
+    }
+    if (url.includes('/ilink/bot/get_qrcode_status')) {
+      statusCalls++;
+      if (statusCalls === 1) return Response.json({ status: 'scaned' });
+      return Response.json({
+        status: 'confirmed',
+        bot_token: 'synthetic-bot-token',
+        ilink_bot_id: 'bot-synthetic@im.bot',
+        ilink_user_id: 'owner-synthetic@im.wechat',
+        baseurl: 'https://ilinkai.weixin.qq.com',
+      });
+    }
+    if (url.includes('/ilink/bot/getupdates')) {
+      updateCalls++;
+      if (updateCalls === 1) {
+        return Response.json({
+          ret: 0,
+          errcode: 0,
+          get_updates_buf: 'cursor-1',
+          msgs: [
+            {
+              message_id: 'm-bot',
+              from_user_id: 'owner-synthetic@im.wechat',
+              message_type: 2,
+              item_list: [{ type: 1, text_item: { text: 'echo' } }],
+            },
+            {
+              message_id: 'm-stranger',
+              from_user_id: 'stranger@im.wechat',
+              message_type: 1,
+              context_token: 'ctx-stranger',
+              item_list: [{ type: 1, text_item: { text: 'hello' } }],
+            },
+            {
+              message_id: 'm-owner-1',
+              from_user_id: 'owner-synthetic@im.wechat',
+              message_type: 1,
+              create_time_ms: 1730000000000,
+              context_token: 'ctx-owner-1',
+              item_list: [
+                { type: 1, text_item: { text: 'Check this photo' } },
+                {
+                  type: 2,
+                  image_item: {
+                    aeskey: inboundKey.toString('hex'),
+                    mid_size: inboundImagePlain.length,
+                    media: { encrypt_query_param: 'download-param-1' },
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    }
+    if (url.includes('/c2c/download?encrypted_query_param=download-param-1')) {
+      return new Response(new Uint8Array(inboundImageCipher), { status: 200 });
+    }
+    if (url.includes('/ilink/bot/getuploadurl')) {
+      const body = JSON.parse(String(init?.body)) as { aeskey: string };
+      uploadedAesKeyHex = body.aeskey;
+      return Response.json({ ret: 0, upload_param: 'upload-param-1' });
+    }
+    if (url.includes('/c2c/upload?encrypted_query_param=upload-param-1')) {
+      uploadedCiphertext = Buffer.from(init?.body as Uint8Array);
+      return new Response('', {
+        status: 200,
+        headers: { 'x-encrypted-param': 'uploaded-ref-1' },
+      });
+    }
+    if (url.includes('/ilink/bot/sendmessage')) {
+      sentPayloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({ ret: 0, errcode: 0 });
+    }
+    if (url.includes('/ilink/bot/getconfig')) {
+      typingCalls.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return Response.json({ ret: 0, typing_ticket: 'ticket-1' });
+    }
+    if (url.includes('/ilink/bot/sendtyping')) {
+      typingCalls.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return Response.json({ ret: 0 });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const transport = createWeChatLinkedTransport({
+    store,
+    fetch: mockFetch,
+    onDrop: (drop) => drops.push(drop),
+  });
+  try {
+    const received: InboundMessage[] = [];
+    let notified!: () => void;
+    const waitNotify = new Promise<void>((resolve) => {
+      notified = resolve;
+    });
+    transport.onInput?.(notified);
+    await transport.pairing!();
+    await waitNotify;
+    await transport.poll!(async (message) => {
+      received.push(message);
+    });
+    const status = await transport.pairing!();
+    assert.equal(status.state, 'connected');
+    assert.equal(status.accountHandle, 'owner-synthetic@im.wechat');
+    assert.equal(status.accountName, 'bot-synthetic@im.bot');
+    assert.equal(received.length, 1);
+    assert.equal(received[0].senderId, 'owner-synthetic@im.wechat');
+    assert.equal(received[0].text, 'Check this photo');
+    assert.equal(received[0].attachments?.length, 1);
+    assert.deepEqual(Buffer.from(await received[0].attachments![0].read()), inboundImagePlain);
+    assert.deepEqual(drops.map((item) => item.reason).sort(), ['bot_message', 'not_owner']);
+    assert.equal(slots.get('sync'), 'cursor-1');
+
+    await transport.presence!({
+      channelId: 'wechat',
+      accountId: 'bot-synthetic@im.bot',
+      threadId: 'owner-synthetic@im.wechat',
+      messageId: 'm-owner-1',
+    });
+    assert.equal(typingCalls.length, 2);
+
+    const outboundPlain = Buffer.from('synthetic-reply-png', 'utf8');
+    const posted = await transport.post({
+      channelId: 'wechat',
+      accountId: 'bot-synthetic@im.bot',
+      threadId: 'owner-synthetic@im.wechat',
+      text: '**Done**',
+      attachments: [
+        {
+          name: 'chart.png',
+          mimeType: 'image/png',
+          size: outboundPlain.length,
+          read: async () => new Uint8Array(outboundPlain),
+        },
+      ],
+    });
+    assert.equal(posted.ids?.length, 2);
+    assert.equal(sentPayloads.length, 2);
+    assert.equal(
+      (sentPayloads[0].msg as Record<string, unknown>).context_token as string,
+      'ctx-owner-1',
+    );
+    assert.ok(uploadedCiphertext);
+    assert.deepEqual(
+      decryptWeChatMedia(uploadedCiphertext!, parseWeChatAesKey(uploadedAesKeyHex)),
+      outboundPlain,
+    );
+  } finally {
+    await transport.close();
+  }
+});
+
+test('WeChat session expiry transitions to logged_out and combined transport isolates pairing and unlink per channel', async () => {
+  const { slots, store } = memoryChannelSessionStore();
+  slots.set(
+    'credentials',
+    JSON.stringify({
+      botToken: 'expired-token',
+      botId: 'bot-expired@im.bot',
+      userId: 'owner-expired@im.wechat',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+      linkedAt: '2026-12-19T00:00:00.000Z',
+    }),
+  );
+  const wechat = createWeChatLinkedTransport({
+    store,
+    fetch: async () => Response.json({ ret: 0, errcode: -14, errmsg: 'session expired' }),
+  });
+  let whatsappUnlinked = false;
+  const fakeWhatsApp: MessagingTransport = {
+    channels: [{ id: 'whatsapp', status: 'configured', missing: [], allowedSenderIds: [] }],
+    async pairing() {
+      return { state: 'connected', accountHandle: '+12025550100' };
+    },
+    async unlink() {
+      whatsappUnlinked = true;
+    },
+    async receive() {
+      return { status: 404, body: {} };
+    },
+    async post() {
+      return { id: 'wa-1' };
+    },
+    async close() {},
+  };
+  const combined = combineMessagingTransports(fakeWhatsApp, wechat);
+  try {
+    await combined.pairing!('wechat');
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const current = await combined.pairing!('wechat');
+      if (current.state === 'logged_out') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal((await combined.pairing!('wechat')).state, 'logged_out');
+    assert.equal((await combined.pairing!('whatsapp')).state, 'connected');
+    await combined.unlink!('wechat');
+    assert.equal(whatsappUnlinked, false);
+    assert.equal(slots.size, 0);
+  } finally {
+    await combined.close();
+  }
+});
+
+test('WeChat setup verifier, managed environment and connection observations follow Nod channel rules', async () => {
+  const verifier = createChatSdkSetupVerifier();
+  const verified = await verifier.verify('wechat', { mode: 'linked' });
+  assert.deepEqual(verified.environment, { WECHAT_ENABLED: 'true', WECHAT_MODE: 'linked' });
+  assert.deepEqual(verified.summary, { provider: 'wechat', enabled: true, mode: 'linked' });
+  await assert.rejects(() => verifier.verify('wechat', { mode: 'webhook' }));
+
+  const managed = managedChannelEnvironment({ WECHAT_ENABLED: 'true' });
+  assert.deepEqual(managed.wechat, { WECHAT_ENABLED: 'true', WECHAT_MODE: 'linked' });
+  assert.throws(() => managedChannelEnvironment({ WECHAT_MODE: 'webhook' }));
+
+  assert.deepEqual(
+    channelConnectionObservations([
+      { provider: 'wechat', enabled: true, mode: 'linked', connectionState: 'connected' },
+    ]).find((item) => item.channel === 'wechat'),
+    { channel: 'wechat', state: 'connected' },
+  );
+  assert.deepEqual(
+    channelConnectionObservations([
+      { provider: 'wechat', enabled: true, mode: 'linked', connectionState: 'awaiting_scan' },
+    ]).find((item) => item.channel === 'wechat'),
+    { channel: 'wechat', state: 'setup_pending' },
+  );
+});
+
+test('WeChat parses shared article/link cards, appmsg XML and quoted cards without dropping as unsupported_type', async () => {
+  const { slots, store } = memoryChannelSessionStore();
+  const drops: WeChatDrop[] = [];
+  slots.set(
+    'credentials',
+    JSON.stringify({
+      botToken: 'synthetic-bot-token',
+      botId: 'bot-cards@im.bot',
+      userId: 'owner-cards@im.wechat',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+      linkedAt: '2026-12-19T00:00:00.000Z',
+    }),
+  );
+  let updateCalls = 0;
+  const transport = createWeChatLinkedTransport({
+    store,
+    onDrop: (drop) => drops.push(drop),
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/ilink/bot/getupdates')) {
+        updateCalls++;
+        if (updateCalls === 1) {
+          return Response.json({
+            ret: 0,
+            errcode: 0,
+            msgs: [
+              {
+                message_id: 'm-link-struct',
+                from_user_id: 'owner-cards@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-1',
+                item_list: [
+                  {
+                    type: 49,
+                    link_item: {
+                      title: 'Release Notes',
+                      desc: 'Summary of updates',
+                      url: 'https://example.test/release',
+                    },
+                  },
+                ],
+              },
+              {
+                message_id: 'm-link-xml',
+                from_user_id: 'owner-cards@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-1',
+                item_list: [
+                  {
+                    type: 1,
+                    text_item: {
+                      text: '<msg><appmsg><title><![CDATA[Deep Dive & Notes]]></title><des><![CDATA[Read <carefully>]]></des><url><![CDATA[https://example.test/article?a=1&b=2]]></url></appmsg></msg>',
+                    },
+                  },
+                ],
+              },
+              {
+                message_id: 'm-link-quoted',
+                from_user_id: 'owner-cards@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-1',
+                item_list: [
+                  {
+                    type: 1,
+                    text_item: { text: 'Summarize this' },
+                    ref_msg: {
+                      message_item: {
+                        type: 49,
+                        link_item: {
+                          title: 'Quoted Post',
+                          url: 'https://example.test/quoted',
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+              {
+                message_id: 'm-link-bad',
+                from_user_id: 'owner-cards@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-1',
+                item_list: [
+                  {
+                    type: 49,
+                    url: 'javascript:alert(1)',
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+  try {
+    const received: InboundMessage[] = [];
+    let notified!: () => void;
+    const waitNotify = new Promise<void>((resolve) => {
+      notified = resolve;
+    });
+    transport.onInput?.(notified);
+    await transport.pairing!();
+    await waitNotify;
+    await transport.poll!(async (message) => {
+      received.push(message);
+    });
+    assert.equal(received.length, 3);
+    assert.equal(
+      received[0].text,
+      '[Shared link: Release Notes]\nhttps://example.test/release\nSummary of updates',
+    );
+    assert.equal(
+      received[1].text,
+      '[Shared link: Deep Dive & Notes]\nhttps://example.test/article?a=1&b=2\nRead <carefully>',
+    );
+    assert.equal(
+      received[2].text,
+      '[Quoted: Quoted Post (https://example.test/quoted)]\nSummarize this',
+    );
+    assert.deepEqual(
+      drops.map((item) => item.reason),
+      ['unsupported_type'],
+    );
+  } finally {
+    await transport.close();
+  }
+});
+
+test('WeChat voice sniffing distinguishes standard audio from raw SILK/AMR and channel media fails fast without calling speech', async () => {
+  const oggBytes = Buffer.concat([Buffer.from('OggS'), Buffer.from('synthetic-opus-payload')]);
+  const wavBytes = Buffer.concat([
+    Buffer.from('RIFF'),
+    Buffer.alloc(4),
+    Buffer.from('WAVE'),
+    Buffer.alloc(8),
+  ]);
+  const mp3Id3Bytes = Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00');
+  const mp3SyncBytes = Buffer.from([0xff, 0xfb, 0x90, 0x00]);
+  const amrBytes = Buffer.from('#!AMR\n\x00\x01');
+  const silkBytes = Buffer.from('#!SILK_V3\x00\x01');
+  const prefixedSilkBytes = Buffer.concat([Buffer.from([0x02]), silkBytes]);
+  assert.deepEqual(detectVoiceFormat(oggBytes), { ext: 'ogg', mimeType: 'audio/ogg' });
+  assert.deepEqual(detectVoiceFormat(wavBytes), { ext: 'wav', mimeType: 'audio/wav' });
+  assert.deepEqual(detectVoiceFormat(mp3Id3Bytes), { ext: 'mp3', mimeType: 'audio/mpeg' });
+  assert.deepEqual(detectVoiceFormat(mp3SyncBytes), { ext: 'mp3', mimeType: 'audio/mpeg' });
+  assert.deepEqual(detectVoiceFormat(amrBytes), { ext: 'amr', mimeType: 'audio/amr' });
+  assert.deepEqual(detectVoiceFormat(silkBytes), { ext: 'silk', mimeType: 'audio/silk' });
+  assert.deepEqual(detectVoiceFormat(prefixedSilkBytes), { ext: 'silk', mimeType: 'audio/silk' });
+  assert.equal(detectVoiceFormat(Buffer.from('unknown')), undefined);
+
+  const { slots, store } = memoryChannelSessionStore();
+  slots.set(
+    'credentials',
+    JSON.stringify({
+      botToken: 'synthetic-bot-token',
+      botId: 'bot-voice@im.bot',
+      userId: 'owner-voice@im.wechat',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+      linkedAt: '2026-12-19T00:00:00.000Z',
+    }),
+  );
+  const key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+  const oggCipher = encryptWeChatMedia(oggBytes, key);
+  const silkCipher = encryptWeChatMedia(prefixedSilkBytes, key);
+  let updateCalls = 0;
+  const transport = createWeChatLinkedTransport({
+    store,
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/ilink/bot/getupdates')) {
+        updateCalls++;
+        if (updateCalls === 1) {
+          return Response.json({
+            ret: 0,
+            errcode: 0,
+            msgs: [
+              {
+                message_id: 'm-ogg',
+                from_user_id: 'owner-voice@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-voice',
+                item_list: [
+                  {
+                    type: 3,
+                    voice_item: {
+                      encode_type: 8,
+                      media: {
+                        encrypt_query_param: 'voice-ogg',
+                        aes_key: key.toString('base64'),
+                      },
+                    },
+                  },
+                ],
+              },
+              {
+                message_id: 'm-silk',
+                from_user_id: 'owner-voice@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-voice',
+                item_list: [
+                  {
+                    type: 3,
+                    voice_item: {
+                      encode_type: 6,
+                      media: {
+                        encrypt_query_param: 'voice-silk',
+                        aes_key: key.toString('base64'),
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      if (url.includes('encrypted_query_param=voice-ogg'))
+        return new Response(new Uint8Array(oggCipher), { status: 200 });
+      if (url.includes('encrypted_query_param=voice-silk'))
+        return new Response(new Uint8Array(silkCipher), { status: 200 });
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+  try {
+    const received: InboundMessage[] = [];
+    let notified!: () => void;
+    const waitNotify = new Promise<void>((resolve) => {
+      notified = resolve;
+    });
+    transport.onInput?.(notified);
+    await transport.pairing!();
+    await waitNotify;
+    await transport.poll!(async (message) => {
+      received.push(message);
+    });
+    assert.equal(received.length, 2);
+    const transcribed: string[] = [];
+    const media = createChannelMedia({
+      artifacts: {
+        storeArtifact: async (bytes, name, mimeType) => ({
+          id: randomUUID(),
+          name,
+          mimeType,
+          size: bytes.length,
+          url: '/api/artifacts/synthetic',
+        }),
+      },
+      speech: {
+        transcribe: async (input) => {
+          transcribed.push(input.mimeType);
+          return 'Transcribed voice note';
+        },
+      },
+    });
+    const prepared = await media.prepare(received[0].attachments!, new AbortController().signal);
+    assert.equal(prepared.text, 'Transcribed voice note');
+    assert.equal(received[0].attachments![0].mimeType, 'audio/ogg');
+    assert.equal(received[0].attachments![0].name, 'voice-m-ogg.ogg');
+    assert.deepEqual(transcribed, ['audio/ogg']);
+
+    await assert.rejects(
+      () => media.prepare(received[1].attachments!, new AbortController().signal),
+      (error: unknown) => {
+        assert.ok(error instanceof ChannelMediaFailure);
+        assert.equal(error.reason, 'transcription_unavailable');
+        assert.ok(error.cause instanceof Error);
+        assert.match(error.cause.message, /audio\/silk/);
+        return true;
+      },
+    );
+    assert.deepEqual(transcribed, ['audio/ogg']);
+  } finally {
+    await transport.close();
+  }
+});
+
+test('WeChat pre-delivery deferral distinguishes missing or rejected context_token from partial delivery and network errors', async () => {
+  const { slots, store } = memoryChannelSessionStore();
+  slots.set(
+    'credentials',
+    JSON.stringify({
+      botToken: 'synthetic-bot-token',
+      botId: 'bot-defer@im.bot',
+      userId: 'owner-defer@im.wechat',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+      linkedAt: '2026-12-19T00:00:00.000Z',
+    }),
+  );
+  let updateCalls = 0;
+  let sendCalls = 0;
+  let sendMode: 'reject_first' | 'reject_second' | 'network_fail' = 'reject_first';
+  let releaseFirstUpdate!: () => void;
+  const firstUpdateGate = new Promise<void>((resolve) => {
+    releaseFirstUpdate = resolve;
+  });
+  let releaseSecondUpdate!: () => void;
+  const secondUpdateGate = new Promise<void>((resolve) => {
+    releaseSecondUpdate = resolve;
+  });
+  const transport = createWeChatLinkedTransport({
+    store,
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/ilink/bot/getupdates')) {
+        updateCalls++;
+        if (updateCalls === 1) {
+          await firstUpdateGate;
+          return Response.json({
+            ret: 0,
+            errcode: 0,
+            msgs: [
+              {
+                message_id: 'm-1',
+                from_user_id: 'owner-defer@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-stale-secret',
+                item_list: [{ type: 1, text_item: { text: 'Hello' } }],
+              },
+            ],
+          });
+        }
+        if (updateCalls === 2) {
+          await secondUpdateGate;
+          return Response.json({
+            ret: 0,
+            errcode: 0,
+            msgs: [
+              {
+                message_id: 'm-2',
+                from_user_id: 'owner-defer@im.wechat',
+                message_type: 1,
+                context_token: 'ctx-fresh-secret',
+                item_list: [{ type: 1, text_item: { text: 'Back' } }],
+              },
+            ],
+          });
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      if (url.includes('/ilink/bot/sendmessage')) {
+        sendCalls++;
+        if (sendMode === 'reject_first') {
+          return Response.json({
+            ret: -2,
+            errmsg: 'context expired ctx-stale-secret',
+          });
+        }
+        if (sendMode === 'reject_second') {
+          if (sendCalls % 2 === 1) return Response.json({ ret: 0, errcode: 0 });
+          return Response.json({ ret: -2, errmsg: 'second chunk rejected' });
+        }
+        throw new TypeError('network reset');
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+  try {
+    let notified!: () => void;
+    let notify = new Promise<void>((resolve) => {
+      notified = resolve;
+    });
+    transport.onInput?.(() => notified());
+    await transport.pairing!();
+    await assert.rejects(
+      () =>
+        transport.post({
+          channelId: 'wechat',
+          accountId: 'bot-defer@im.bot',
+          threadId: 'owner-defer@im.wechat',
+          text: 'Morning brief',
+        }),
+      MessagingDeferredError,
+    );
+    assert.equal(sendCalls, 0);
+
+    releaseFirstUpdate();
+    await notify;
+    await transport.poll!(async () => {});
+
+    await assert.rejects(
+      () =>
+        transport.post({
+          channelId: 'wechat',
+          accountId: 'bot-defer@im.bot',
+          threadId: 'owner-defer@im.wechat',
+          text: 'Morning brief',
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof MessagingDeferredError);
+        assert.ok(!error.message.includes('ctx-stale-secret'));
+        assert.ok(error.message.includes('[redacted]'));
+        return true;
+      },
+    );
+    assert.equal(sendCalls, 1);
+    assert.deepEqual(JSON.parse(slots.get('context') ?? '{}'), {});
+
+    await assert.rejects(
+      () =>
+        transport.post({
+          channelId: 'wechat',
+          accountId: 'bot-defer@im.bot',
+          threadId: 'owner-defer@im.wechat',
+          text: 'Morning brief retry',
+        }),
+      MessagingDeferredError,
+    );
+    assert.equal(sendCalls, 1);
+
+    notify = new Promise<void>((resolve) => {
+      notified = resolve;
+    });
+    releaseSecondUpdate();
+    await notify;
+    await transport.poll!(async () => {});
+
+    sendCalls = 0;
+    sendMode = 'reject_second';
+    await assert.rejects(
+      () =>
+        transport.post({
+          channelId: 'wechat',
+          accountId: 'bot-defer@im.bot',
+          threadId: 'owner-defer@im.wechat',
+          text: `${'a'.repeat(1600)}\n\n${'b'.repeat(1600)}`,
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.ok(!(error instanceof MessagingDeferredError));
+        return true;
+      },
+    );
+    assert.equal(sendCalls, 2);
+    assert.equal(
+      JSON.parse(slots.get('context') ?? '{}')['owner-defer@im.wechat'],
+      'ctx-fresh-secret',
+    );
+
+    sendMode = 'network_fail';
+    await assert.rejects(
+      () =>
+        transport.post({
+          channelId: 'wechat',
+          accountId: 'bot-defer@im.bot',
+          threadId: 'owner-defer@im.wechat',
+          text: 'Network test',
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof MessagingConnectionError);
+        assert.ok(!(error instanceof MessagingDeferredError));
+        return true;
+      },
+    );
+  } finally {
+    await transport.close();
+  }
+});

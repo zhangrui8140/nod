@@ -212,6 +212,41 @@ async function rotateTable(
   }
 
   if (table === 'channel_session_keys') {
+    const hasProvider = (
+      await client.query<{ exists: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           WHERE c.relname = 'channel_session_keys'
+             AND pg_table_is_visible(c.oid)
+             AND a.attname = 'provider'
+             AND NOT a.attisdropped
+         ) AS exists`,
+      )
+    ).rows[0]?.exists;
+    if (hasProvider) {
+      const rows = (
+        await client.query<{
+          owner_id: string;
+          provider: string;
+          slot: string;
+          ciphertext: string;
+        }>(
+          `SELECT owner_id, provider, slot, ciphertext FROM channel_session_keys
+           WHERE ciphertext IS NOT NULL AND ciphertext <> '' FOR UPDATE`,
+        )
+      ).rows;
+      for (const row of rows) {
+        const binding = ['nod', 'channel-session', row.owner_id, row.provider, row.slot];
+        const plaintext = openVaultValue(oldKey, binding, row.ciphertext);
+        const next = sealVaultValue(newKey, binding, plaintext);
+        await client.query(
+          'UPDATE channel_session_keys SET ciphertext=$1 WHERE owner_id=$2 AND provider=$3 AND slot=$4',
+          [next, row.owner_id, row.provider, row.slot],
+        );
+      }
+      return rows.length;
+    }
     const rows = (
       await client.query<{ owner_id: string; slot: string; ciphertext: string }>(
         `SELECT owner_id, slot, ciphertext FROM channel_session_keys

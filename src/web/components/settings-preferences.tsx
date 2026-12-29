@@ -13,6 +13,8 @@ import { TimePicker } from './time-picker';
 import { useSettingsDraft } from './settings-drafts';
 import { SettingRow } from './setting-row';
 import { usePageData } from '../hooks/use-page-data';
+import { useLanguage } from '../hooks/use-language';
+import { languagePreferences, type LanguagePreference } from '../../shared/i18n';
 import { errorMessage } from '../lib/api';
 import {
   desktopRuntimeAvailable,
@@ -52,6 +54,7 @@ const fontSizeSteps = [0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 function FontSizeControls() {
   const id = useId();
+  const { tr } = useLanguage();
   const [factor, setFactor] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -119,14 +122,14 @@ function FontSizeControls() {
     percent === null ? undefined : fontSizeSteps.find((value) => Math.round(value * 100) > percent);
   return (
     <>
-      <SettingRow className="account-font-size" label="Font size" labelId={id}>
+      <SettingRow className="account-font-size" label={tr('Font size', '字体大小')} labelId={id}>
         <div className="account-font-size-actions" role="group" aria-labelledby={id}>
           <div className="settings-segmented account-font-size-stepper">
             <Button
               type="button"
               size="icon"
               variant="ghost"
-              aria-label="Decrease font size"
+              aria-label={tr('Decrease font size', '减小字体大小')}
               disabled={busy || smaller === undefined}
               onClick={() => {
                 if (smaller !== undefined) void change(smaller);
@@ -139,7 +142,7 @@ function FontSizeControls() {
               type="button"
               size="icon"
               variant="ghost"
-              aria-label="Increase font size"
+              aria-label={tr('Increase font size', '增大字体大小')}
               disabled={busy || larger === undefined}
               onClick={() => {
                 if (larger !== undefined) void change(larger);
@@ -152,11 +155,11 @@ function FontSizeControls() {
             type="button"
             size="sm"
             variant="ghost"
-            aria-label="Reset font size to 100%"
+            aria-label={tr('Reset font size to 100%', '将字体大小重置为 100%')}
             disabled={busy || factor === null || Math.abs(factor - 1) < 0.001}
             onClick={() => void change(1)}
           >
-            Reset
+            {tr('Reset', '重置')}
           </Button>
         </div>
       </SettingRow>
@@ -180,6 +183,7 @@ export function GeneralPreferences({
     error: loadError,
     refresh,
   } = usePageData<AccountPreferences>('/api/preferences');
+  const { lang, preference: language, tr, setLanguage } = useLanguage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const controller = useRef<AbortController | null>(null);
@@ -215,27 +219,46 @@ export function GeneralPreferences({
   const theme = desktop ? native.settings?.theme : account.theme;
   const themeBusy = desktop ? native.busy || !native.settings : account.saving;
   const region = data ? (localeRegion(data.locale) ?? 'auto') : 'auto';
-  const names = new Intl.DisplayNames(['en'], { type: 'region' });
+  const names = new Intl.DisplayNames([lang], { type: 'region' });
   const regionOptions = [
     {
       value: 'auto',
-      label: `Automatic (${names.of(detected) ?? detected})`,
+      label: tr(
+        `Automatic (${names.of(detected) ?? detected})`,
+        `自动（${names.of(detected) ?? detected}）`,
+      ),
       keywords: `location ${detected}`,
     },
     ...[...new Set([region, detected, ...regions])]
       .filter((value) => value !== 'auto')
       .map((value) => ({ value, label: names.of(value) ?? value, keywords: value }))
-      .sort((a, b) => a.label.localeCompare(b.label, 'en')),
+      .sort((a, b) => a.label.localeCompare(b.label, lang)),
+  ];
+  const localizedRegionLabels = {
+    choose: tr(regionLabels.choose, '选择地区'),
+    search: tr(regionLabels.search, '搜索地区'),
+    placeholder: tr(regionLabels.placeholder, '搜索国家或地区'),
+    clear: tr(regionLabels.clear, '清除地区搜索'),
+    list: tr(regionLabels.list, '地区'),
+    empty: tr(regionLabels.empty, '未找到匹配地区。'),
+  };
+  const localizedClocks: Array<{ value: HourCycle; label: string }> = [
+    { value: 'auto', label: tr('Automatic', '自动') },
+    { value: 'h12', label: tr('12-hour', '12 小时制') },
+    { value: 'h23', label: tr('24-hour', '24 小时制') },
   ];
   const format = data ? dateFormatFrom(data) : null;
   return (
     <>
       <section className="account-region" aria-labelledby={`${id}-appearance`}>
-        <h3 id={`${id}-appearance`}>Appearance</h3>
+        <h3 id={`${id}-appearance`}>{tr('Appearance', '外观')}</h3>
         <SettingRow
-          label="Theme"
+          label={tr('Theme', '主题')}
           labelId={`${id}-theme`}
-          description="Use light or dark colors, or follow your system setting."
+          description={tr(
+            'Use light or dark colors, or follow your system setting.',
+            '使用浅色或深色主题，或跟随系统设置。',
+          )}
         >
           <ToggleGroup
             className="settings-segmented"
@@ -257,22 +280,57 @@ export function GeneralPreferences({
               return (
                 <Toggle key={value} value={value} render={<Button size="sm" variant="ghost" />}>
                   <Icon size={14} aria-hidden="true" />
-                  {value[0].toUpperCase() + value.slice(1)}
+                  {value === 'light'
+                    ? tr('Light', '浅色')
+                    : value === 'dark'
+                      ? tr('Dark', '深色')
+                      : tr('System', '跟随系统')}
                 </Toggle>
               );
             })}
+          </ToggleGroup>
+        </SettingRow>
+        <SettingRow
+          label={tr('Language', '语言')}
+          labelId={`${id}-language`}
+          description={tr(
+            'Choose the display language, or follow your system setting.',
+            '选择界面显示语言，或跟随系统设置。',
+          )}
+        >
+          <ToggleGroup
+            className="settings-segmented"
+            aria-labelledby={`${id}-language`}
+            value={[language]}
+            onValueChange={([value]) => {
+              if (!value) return;
+              setError('');
+              void setLanguage(value as LanguagePreference).catch((cause) => {
+                if (active.current) setError(errorMessage(cause));
+              });
+            }}
+          >
+            {languagePreferences.map((value) => (
+              <Toggle key={value} value={value} render={<Button size="sm" variant="ghost" />}>
+                {value === 'system'
+                  ? tr('System', '跟随系统')
+                  : value === 'en'
+                    ? 'English'
+                    : '简体中文'}
+              </Toggle>
+            ))}
           </ToggleGroup>
         </SettingRow>
         {desktop && desktopZoomAvailable() && <FontSizeControls />}
       </section>
       <section className="account-region" aria-labelledby={`${id}-date`}>
         <header className="settings-subheading">
-          <h3 id={`${id}-date`}>Date & time</h3>
+          <h3 id={`${id}-date`}>{tr('Date & time', '日期与时间')}</h3>
           {format && (
             <time
               className="settings-date-example"
               dateTime={example.toISOString()}
-              aria-label="Date and time example"
+              aria-label={tr('Date and time example', '日期与时间示例')}
             >
               <span>{formatCalendarDate(dayKey(example, format), format)}</span>
               <span>{formatTime(example, format)}</span>
@@ -282,14 +340,14 @@ export function GeneralPreferences({
         {data && format ? (
           <>
             <SettingRow
-              label="Region"
+              label={tr('Region', '地区')}
               labelId={`${id}-region`}
-              description="Date and number formatting."
+              description={tr('Date and number formatting.', '用于日期与数字格式。')}
             >
               <SearchPicker
                 value={region}
                 options={regionOptions}
-                labels={regionLabels}
+                labels={localizedRegionLabels}
                 labelledBy={`${id}-region`}
                 disabled={busy}
                 onChange={(value) => {
@@ -298,7 +356,7 @@ export function GeneralPreferences({
                 }}
               />
             </SettingRow>
-            <SettingRow label="Clock" labelId={`${id}-clock`}>
+            <SettingRow label={tr('Clock', '时钟格式')} labelId={`${id}-clock`}>
               <ToggleGroup
                 className="settings-segmented"
                 aria-labelledby={`${id}-clock`}
@@ -308,7 +366,7 @@ export function GeneralPreferences({
                   if (value) void save({ hourCycle: value });
                 }}
               >
-                {clocks.map((option) => (
+                {localizedClocks.map((option) => (
                   <Toggle
                     key={option.value}
                     value={option.value}
@@ -320,9 +378,9 @@ export function GeneralPreferences({
               </ToggleGroup>
             </SettingRow>
             <SettingRow
-              label="Time zone"
+              label={tr('Time zone', '时区')}
               labelId={`${id}-zone`}
-              description="Used for schedules and quiet hours."
+              description={tr('Used for schedules and quiet hours.', '用于定时任务与免打扰时段。')}
             >
               <TimeZonePicker
                 value={format.timeZone}
@@ -338,24 +396,28 @@ export function GeneralPreferences({
           <Loading />
         ) : (
           <Notice>
-            {loadError || 'Date and time settings could not be loaded.'}
+            {loadError ||
+              tr('Date and time settings could not be loaded.', '无法加载日期与时间设置。')}
             <Button variant="ghost" size="sm" onClick={() => void refresh()}>
-              Try again
+              {tr('Try again', '重试')}
             </Button>
           </Notice>
         )}
       </section>
       {desktop && native.settings && (
         <section className="account-region" aria-labelledby={`${id}-desktop`}>
-          <h3 id={`${id}-desktop`}>Desktop app</h3>
+          <h3 id={`${id}-desktop`}>{tr('Desktop app', '桌面应用')}</h3>
           <SettingRow
-            label="Open at login"
-            description="Starts Nod in the background when you sign in."
+            label={tr('Open at login', '开机自动启动')}
+            description={tr(
+              'Starts Nod in the background when you sign in.',
+              '登录系统时在后台自动启动 Nod。',
+            )}
           >
             <Switch
               checked={native.settings.launchAtLogin}
               disabled={native.busy}
-              aria-label="Open at login"
+              aria-label={tr('Open at login', '开机自动启动')}
               onCheckedChange={(launchAtLogin) =>
                 void native.save({ launchAtLogin }).catch(() => {})
               }
@@ -363,13 +425,19 @@ export function GeneralPreferences({
           </SettingRow>
           {desktopRuntimeAvailable() && (
             <SettingRow
-              label="Keep this computer awake when plugged in"
-              description="Schedules and phone messages keep working. The screen still turns off, and closing the lid still sleeps."
+              label={tr('Keep this computer awake when plugged in', '接通电源时保持电脑唤醒')}
+              description={tr(
+                'Schedules and phone messages keep working. The screen still turns off, and closing the lid still sleeps.',
+                '保证定时任务和手机消息持续运行。屏幕仍会正常熄灭，合上盖子仍会休眠。',
+              )}
             >
               <Switch
                 checked={native.settings.keepAwake}
                 disabled={native.busy}
-                aria-label="Keep this computer awake when plugged in"
+                aria-label={tr(
+                  'Keep this computer awake when plugged in',
+                  '接通电源时保持电脑唤醒',
+                )}
                 onCheckedChange={(keepAwake) => void native.save({ keepAwake }).catch(() => {})}
               />
             </SettingRow>
@@ -377,33 +445,47 @@ export function GeneralPreferences({
         </section>
       )}
       <section className="account-region" aria-labelledby={`${id}-about`}>
-        <h3 id={`${id}-about`}>About</h3>
+        <h3 id={`${id}-about`}>{tr('About', '关于')}</h3>
         <SettingRow
-          label="Community"
+          label={tr('Community', '社区')}
           description={
-            <>
-              Talk with other Nod users on{' '}
-              <a href={communityLinks.discord} target="_blank" rel="noreferrer">
-                Discord
-              </a>{' '}
-              or share ideas in the{' '}
-              <a href={communityLinks.forum} target="_blank" rel="noreferrer">
-                n8n Labs forum
-              </a>
-              .
-            </>
+            lang === 'zh-CN' ? (
+              <>
+                在{' '}
+                <a href={communityLinks.discord} target="_blank" rel="noreferrer">
+                  Discord
+                </a>{' '}
+                与其他 Nod 用户交流，或在{' '}
+                <a href={communityLinks.forum} target="_blank" rel="noreferrer">
+                  n8n Labs 论坛
+                </a>{' '}
+                分享想法。
+              </>
+            ) : (
+              <>
+                Talk with other Nod users on{' '}
+                <a href={communityLinks.discord} target="_blank" rel="noreferrer">
+                  Discord
+                </a>{' '}
+                or share ideas in the{' '}
+                <a href={communityLinks.forum} target="_blank" rel="noreferrer">
+                  n8n Labs forum
+                </a>
+                .
+              </>
+            )
           }
         />
         <SettingRow
-          label="Legal"
+          label={tr('Legal', '法律条款')}
           description={
             <>
               <a href={legalLinks.terms} target="_blank" rel="noreferrer">
-                Terms of Use
+                {tr('Terms of Use', '使用条款')}
               </a>
               {' · '}
               <a href={legalLinks.privacy} target="_blank" rel="noreferrer">
-                Privacy policy
+                {tr('Privacy policy', '隐私政策')}
               </a>
             </>
           }
@@ -415,6 +497,7 @@ export function GeneralPreferences({
 }
 
 export function QuietHours() {
+  const { tr } = useLanguage();
   const {
     data,
     loading,
@@ -494,9 +577,9 @@ export function QuietHours() {
       <Loading />
     ) : (
       <Notice>
-        {loadError || 'Quiet hours could not be loaded.'}
+        {loadError || tr('Quiet hours could not be loaded.', '无法加载免打扰时段设置。')}
         <Button variant="ghost" size="sm" onClick={() => void refresh()}>
-          Try again
+          {tr('Try again', '重试')}
         </Button>
       </Notice>
     );
@@ -504,9 +587,12 @@ export function QuietHours() {
     <>
       <section className="account-region">
         <SettingRow
-          label="Automatic preparation"
+          label={tr('Automatic preparation', '自动预处理')}
           labelId={`${id}-preparation`}
-          description="Prepare useful work from app changes. Spends from a $5 monthly allowance by default. Change it in Usage. Turning this off also pauses automatic email checks."
+          description={tr(
+            'Prepare useful work from app changes. Spends from a $5 monthly allowance by default. Change it in Usage. Turning this off also pauses automatic email checks.',
+            '根据应用变动自动准备工作内容。默认每月有 $5 额度，可在“用量”中调整。关闭此项也会暂停自动邮件检查。',
+          )}
         >
           <Switch
             checked={!draft.proactivePaused}
@@ -516,17 +602,21 @@ export function QuietHours() {
         </SettingRow>
         {!draft.proactivePaused && unpriced && (
           <Notice kind="info">
-            {unpriced} has no price, so automatic preparation can't stay within its allowance and
-            doesn't run. In Models, choose a priced model or set a price for an OpenAI-compatible
-            connection.
+            {tr(
+              `${unpriced} has no price, so automatic preparation can't stay within its allowance and doesn't run. In Models, choose a priced model or set a price for an OpenAI-compatible connection.`,
+              `${unpriced} 未配置价格，无法在额度内运行自动预处理。请在“模型”中选择已定价的模型，或为 OpenAI 兼容连接设置价格。`,
+            )}
           </Notice>
         )}
       </section>
       <section className="account-region account-quiet-hours">
         <SettingRow
-          label="Quiet hours"
+          label={tr('Quiet hours', '免打扰时段')}
           labelId={`${id}-heading`}
-          description="Pause routine preparation and notifications during these hours."
+          description={tr(
+            'Pause routine preparation and notifications during these hours.',
+            '在此时间段内暂停日常自动预处理与通知。',
+          )}
         >
           <Switch
             checked={draft.quietHoursEnabled}
@@ -541,14 +631,14 @@ export function QuietHours() {
           >
             <TimePicker
               id={`${id}-start`}
-              label="From"
+              label={tr('From', '开始')}
               format={format}
               value={draft.quietStart}
               onChange={(quietStart) => change({ quietStart }, 600)}
             />
             <TimePicker
               id={`${id}-end`}
-              label="Until"
+              label={tr('Until', '结束')}
               format={format}
               value={draft.quietEnd}
               onChange={(quietEnd) => change({ quietEnd }, 600)}

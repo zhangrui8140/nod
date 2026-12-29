@@ -6,7 +6,7 @@ import { splitQuestion } from '../shared/answer-choices.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { relative, resolve, sep } from 'node:path';
+import { basename, relative, resolve, sep } from 'node:path';
 import { Value } from '@sinclair/typebox/value';
 import { Kind, Type } from '@sinclair/typebox';
 import type {
@@ -1649,7 +1649,38 @@ export function createAgentRuntime(dependencies: {
         const images: AgentImage[] = [];
         const paths: string[] = [];
         const omitted = new Set<string>();
+        const officeBlocks: string[] = [];
         for (const attachment of attachments) {
+          if (
+            !imageTypes.has(attachment.mimeType) &&
+            !attachment.workspaceFile &&
+            attachment.id &&
+            context.readOfficeAttachment &&
+            officeBlocks.length < 4
+          ) {
+            try {
+              const parsed = await context.readOfficeAttachment(
+                {
+                  id: attachment.id,
+                  name: basename(attachment.path),
+                  mimeType: attachment.mimeType,
+                },
+                signal,
+              );
+              signal.throwIfAborted();
+              if (parsed) {
+                officeBlocks.push(
+                  untrustedBlock(
+                    'document attachment',
+                    JSON.stringify({ name: basename(attachment.path), ...parsed }),
+                  ),
+                );
+              }
+            } catch {
+              signal.throwIfAborted();
+            }
+            continue;
+          }
           if (!imageTypes.has(attachment.mimeType)) continue;
           const path = resolve(attachment.path);
           if (!path.startsWith(root + sep)) continue;
@@ -1688,6 +1719,7 @@ export function createAgentRuntime(dependencies: {
             omitted.add(attachment.path);
           }
         }
+        const officeAnalysis = officeBlocks.length ? officeBlocks.join('\n\n') : undefined;
         if (session?.readsImages === false) {
           let description: string | undefined;
           if (
@@ -1709,18 +1741,20 @@ export function createAgentRuntime(dependencies: {
             }
           }
           for (const path of paths) omitted.add(path);
+          const imageBlock = description
+            ? untrustedBlock(
+                'image analysis',
+                JSON.stringify({ files: paths.map((path) => relative(root, path)), description }),
+              )
+            : undefined;
+          const combined = [imageBlock, officeAnalysis].filter(Boolean).join('\n\n') || undefined;
           return {
             images: [],
             omitted,
-            analysis: description
-              ? untrustedBlock(
-                  'image analysis',
-                  JSON.stringify({ files: paths.map((path) => relative(root, path)), description }),
-                )
-              : undefined,
+            analysis: combined,
           };
         }
-        return { images, omitted };
+        return { images, omitted, ...(officeAnalysis ? { analysis: officeAnalysis } : {}) };
       };
       const nativeAudio = (attachments: RuntimeContext['attachments'], fallback: string) => {
         if (!session?.readsAudio || !context.readAudio) return;

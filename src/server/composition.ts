@@ -108,6 +108,7 @@ import { createPlatformDirectoryClient } from '../providers/platform/client.ts';
 import { createPlatformSync } from './platform-sync.ts';
 import { bundledApps } from './app-catalog.ts';
 import { createLocalFiles, isLocalFilesAction } from './local-files.ts';
+import { createOfficeDocuments } from '../providers/office/documents.ts';
 import { createChromeBrowser, isChromeAction } from './chrome-browser.ts';
 import { createComputerUse, isComputerAction } from './computer-use.ts';
 import { createAppGrantVault } from './vault-app-grants.ts';
@@ -840,33 +841,64 @@ export function createDefaultAdapters(
       managed: managedChannelEnvironment(env),
       create: async (environment) => {
         const configured = { ...env, ...environment };
-        const mode =
+        const whatsappMode =
           environment.WHATSAPP_MODE ??
           (environment.WHATSAPP_ENABLED === 'true' && environment.WHATSAPP_ACCESS_TOKEN
             ? 'cloud'
             : configured.WHATSAPP_MODE);
+        const whatsappLinked =
+          configured.WHATSAPP_ENABLED === 'true' &&
+          configured.WHATSAPP_POLICY_CONFIRMED === 'true' &&
+          ['linked', 'bot', 'self-chat'].includes(whatsappMode ?? '');
+        const wechatMode = environment.WECHAT_MODE ?? configured.WECHAT_MODE ?? 'linked';
+        const wechatLinked = configured.WECHAT_ENABLED === 'true' && wechatMode === 'linked';
         const { createChatSdkTransport } = await import('../providers/chat-sdk/index.ts');
-        if (
-          configured.WHATSAPP_ENABLED !== 'true' ||
-          configured.WHATSAPP_POLICY_CONFIRMED !== 'true' ||
-          !['linked', 'bot', 'self-chat'].includes(mode ?? '')
-        )
-          return createChatSdkTransport(pool, configured);
-        const [{ combineMessagingTransports }, { createWhatsAppLinkedTransport }] =
-          await Promise.all([
-            import('../providers/chat-sdk/combined.ts'),
-            import('../providers/chat-sdk/whatsapp.ts'),
-          ]);
-        return combineMessagingTransports(
-          createChatSdkTransport(pool, { ...configured, WHATSAPP_ENABLED: 'false' }),
-          createWhatsAppLinkedTransport({
-            allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
-            allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
-            store: createChannelSessionStore({ pool, ownerId, keyStore }),
-            onDrop: (drop) =>
-              logFailure('channel_message_dropped', null, { provider: 'whatsapp', ...drop }),
+        if (!whatsappLinked && !wechatLinked) return createChatSdkTransport(pool, configured);
+        const { combineMessagingTransports } = await import('../providers/chat-sdk/combined.ts');
+        const transports: MessagingTransport[] = [
+          createChatSdkTransport(pool, {
+            ...configured,
+            ...(whatsappLinked ? { WHATSAPP_ENABLED: 'false' } : {}),
+            ...(wechatLinked ? { WECHAT_ENABLED: 'false' } : {}),
           }),
-        );
+        ];
+        if (whatsappLinked) {
+          const { createWhatsAppLinkedTransport } =
+            await import('../providers/chat-sdk/whatsapp.ts');
+          transports.push(
+            createWhatsAppLinkedTransport({
+              allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
+              allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
+              store: createChannelSessionStore({
+                pool,
+                ownerId,
+                keyStore,
+                provider: 'whatsapp',
+              }),
+              onDrop: (drop) =>
+                logFailure('channel_message_dropped', null, { provider: 'whatsapp', ...drop }),
+            }),
+          );
+        }
+        if (wechatLinked) {
+          const { createWeChatLinkedTransport } = await import('../providers/chat-sdk/wechat.ts');
+          transports.push(
+            createWeChatLinkedTransport({
+              allowedUserId: configured.WECHAT_ALLOWED_USER_ID || undefined,
+              apiBaseUrl: configured.WECHAT_API_BASE_URL || undefined,
+              cdnBaseUrl: configured.WECHAT_CDN_BASE_URL || undefined,
+              store: createChannelSessionStore({
+                pool,
+                ownerId,
+                keyStore,
+                provider: 'wechat',
+              }),
+              onDrop: (drop) =>
+                logFailure('channel_message_dropped', null, { provider: 'wechat', ...drop }),
+            }),
+          );
+        }
+        return combineMessagingTransports(...transports);
       },
     },
     linkPreviews: createPublicLinkPreviewProvider(),
@@ -1675,11 +1707,13 @@ async function initializeApplication(
       abortTurns(turnIds);
     },
   });
+  const office = createOfficeDocuments();
   const localFiles = createLocalFiles(pool, ownerId, {
     dataRoot,
     home: adapters.localFilesHome,
     trash: adapters.trash,
     available: Boolean(adapters.trash),
+    office,
   });
   const preparationBlocked = async (checkIns = false) => {
     const limit = await ledger.preparationLimit();
@@ -2661,6 +2695,7 @@ async function initializeApplication(
       },
       consumers,
       artifacts,
+      office,
       writeArtifact: workspace.writeArtifact.bind(workspace),
       workspaceAvailable: () => workspace.available?.() !== false,
       readArtifact: workspace.readArtifact.bind(workspace),
@@ -3573,15 +3608,15 @@ async function initializeApplication(
         keyStore: adapters.keyStore,
         verifier: setup.verifier,
         managed: setup.managed,
-        linkStatus: async () => {
+        linkStatus: async (provider) => {
           if (!channels) throw new Error('Messaging is not ready.');
-          return channels.pairing();
+          return channels.pairing(provider);
         },
-        unlink: async () => {
-          await channels?.unlink();
+        unlink: async (provider) => {
+          await channels?.unlink(provider);
         },
-        cancelPairing: async (pairingId, restart) =>
-          (await channels?.cancelPairing(pairingId, restart)) ?? false,
+        cancelPairing: async (pairingId, restart, provider) =>
+          (await channels?.cancelPairing(pairingId, restart, provider)) ?? false,
         apply: async (environment) => {
           if (!channels) throw new Error('Messaging is not ready.');
           await channels.replaceTransport(await setup.create(environment));
@@ -3615,8 +3650,18 @@ async function initializeApplication(
     const messaging = setup
       ? await setup.create(await channelSettings!.environment())
       : adapters.messaging!;
-    const relayBot = (channel: string, id?: string, client: Pick<typeof pool, 'query'> = pool) =>
-      channelReplyBot(client, ownerId, channel, id);
+    const relayBot = async (
+      channel: string,
+      id?: string,
+      client: Pick<typeof pool, 'query'> = pool,
+      provider?: string,
+    ) => {
+      if (id) return channelReplyBot(client, ownerId, channel, id);
+      if (provider && channelSettings) {
+        return (await channelSettings.directBot(provider, client))?.id;
+      }
+      return undefined;
+    };
     channels = await createChannels(pool, {
       admission,
       ownerId,
@@ -3626,7 +3671,12 @@ async function initializeApplication(
       modelConfigured: () => adapters.model.configured,
       verificationPending: async (channel) => (await chatVerification.pending(channel)).length > 0,
       attributeMediaUsage: ledger.attributeMediaUsage,
-      ...(channelSettings ? { pair: channelSettings.pair } : {}),
+      ...(channelSettings
+        ? {
+            pair: channelSettings.pair,
+            switchAssistant: (provider, query) => channelSettings!.switchDirectBot(provider, query),
+          }
+        : {}),
       transport: messaging,
       isRetirableScheduleConfirmation: approvals.isRetirableScheduleConfirmation,
       classifyRetiredReply: (reply, expired) =>
@@ -3697,10 +3747,11 @@ async function initializeApplication(
         attachments,
         onInserted,
         stopSignal,
+        provider,
       ) =>
         (
           await userMessages.submit(text, attachments, {
-            botId: await relayBot(channel, replyToMessageId, client),
+            botId: await relayBot(channel, replyToMessageId, client, provider),
             sourceId,
             channel,
             client,
@@ -3713,16 +3764,17 @@ async function initializeApplication(
         ).turnId,
       stopSignal,
       messageAccepted: ownerMessageAccepted,
-      answer: async (text, channel, replyToMessageId) =>
+      answer: async (text, channel, replyToMessageId, provider) =>
         userMessages.answer(text, {
           channel,
           replyToMessageId,
-          botId: await relayBot(channel, replyToMessageId),
+          botId: await relayBot(channel, replyToMessageId, pool, provider),
         }),
       acceptApproval: async (client, input) => {
-        const { threadId, messageId, approvalId, approved, channel, label, stopSignal } = input;
+        const { threadId, messageId, approvalId, approved, channel, label, stopSignal, provider } =
+          input;
         await userMessages.submit(label ?? (approved ? 'Approve' : 'Cancel'), [], {
-          botId: await relayBot(channel, messageId, client),
+          botId: await relayBot(channel, messageId, client, provider),
           client,
           threadId,
           channel,
@@ -3781,9 +3833,11 @@ async function initializeApplication(
   }
   app.addHook('onReady', async () => {
     void discovered.servers().catch((error) => logFailure('mcp_tool_list_preload', error));
+    platformSync.startBackgroundSync();
     return activity.start();
   });
   app.addHook('onClose', async () => {
+    platformSync.stopBackgroundSync();
     stopConnectionInventory();
     const failures: unknown[] = [];
     for (const close of [

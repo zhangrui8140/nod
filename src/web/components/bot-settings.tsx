@@ -5,6 +5,7 @@ import { defaultBotClayAvatar, parseClayAvatar } from '../../shared/clay-avatar'
 import { api, errorMessage } from '../lib/api';
 import { botsChanged, toast, type Bot } from '../lib/bots';
 import { useClayAvailable } from '../lib/clay-avatar';
+import { useLanguage } from '../hooks/use-language';
 import { useModels } from '../hooks/use-models';
 import { modelOf } from './model-targets';
 import { Pencil, ChevronRight } from './icons';
@@ -648,6 +649,7 @@ function RemoveBotLink({ bot }: { bot: Bot }) {
 }
 
 function ManagedPlatformSettings({ bot }: { bot: Bot }) {
+  const { tr } = useLanguage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function sync() {
@@ -656,7 +658,7 @@ function ManagedPlatformSettings({ bot }: { bot: Bot }) {
     try {
       await api('/api/platform/sync', { method: 'POST' });
       botsChanged();
-      toast('已同步最新助手配置');
+      toast(tr('Synced latest assistant configuration', '已同步最新助手配置'));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -667,33 +669,39 @@ function ManagedPlatformSettings({ bot }: { bot: Bot }) {
     <div className="panel-rows">
       <div className="panel-row">
         <div className="panel-row-head panel-row-still">
-          <span>来源</span>
-          <span className="panel-row-value">Nod 助手平台托管</span>
-        </div>
-      </div>
-      <div className="panel-row">
-        <div className="panel-row-head panel-row-still">
-          <span>订阅状态</span>
+          <span>{tr('Source', '来源')}</span>
           <span className="panel-row-value">
-            {bot.subscriptionStatus === 'active' ? '生效中' : '已到期 / 暂停（历史只读）'}
+            {tr('Nod Assistant Platform', 'Nod 助手平台托管')}
           </span>
         </div>
       </div>
       <div className="panel-row">
         <div className="panel-row-head panel-row-still">
-          <span>版本</span>
+          <span>{tr('Subscription', '订阅状态')}</span>
+          <span className="panel-row-value">
+            {bot.subscriptionStatus === 'active'
+              ? tr('Active', '生效中')
+              : tr('Expired / paused (read-only)', '已到期 / 暂停（历史只读）')}
+          </span>
+        </div>
+      </div>
+      <div className="panel-row">
+        <div className="panel-row-head panel-row-still">
+          <span>{tr('Version', '版本')}</span>
           <span className="panel-row-value">v{bot.platformVersion ?? 1}</span>
         </div>
       </div>
       <div className="panel-row">
         <div className="panel-row-head panel-row-still">
-          <span>底层指令与工具</span>
-          <span className="panel-row-value">云端黑盒保护</span>
+          <span>{tr('Instructions & tools', '底层指令与工具')}</span>
+          <span className="panel-row-value">
+            {tr('Protected in cloud gateway', '云端黑盒保护')}
+          </span>
         </div>
       </div>
       {error && <Notice kind="error">{error}</Notice>}
       <Button variant="outline" disabled={busy} onClick={() => void sync()}>
-        {busy ? '同步中…' : '同步助手配置'}
+        {busy ? tr('Syncing…', '同步中…') : tr('Sync assistant', '同步助手配置')}
       </Button>
     </div>
   );

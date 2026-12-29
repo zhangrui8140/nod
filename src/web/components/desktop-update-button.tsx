@@ -7,6 +7,7 @@ import {
   restartDesktopUpdate,
   subscribeDesktopUpdateStatus,
 } from '../lib/desktop';
+import { useLanguage } from '../hooks/use-language';
 
 type Failed = { key: string; message: string };
 
@@ -77,6 +78,7 @@ export function summarizeUpdateHighlights(markdown?: string, limit = 4): string[
 }
 
 export function DesktopUpdateButton({ rail = false }: { rail?: boolean }) {
+  const { tr } = useLanguage();
   const [status, setStatus] = useState<DesktopUpdateStatus | undefined>();
   const [pending, setPending] = useState<{ version: string } | undefined>();
   const [failed, setFailed] = useState<Failed | undefined>();
@@ -108,12 +110,12 @@ export function DesktopUpdateButton({ rail = false }: { rail?: boolean }) {
 
   const busy = pending?.version === version;
   const label = busy
-    ? 'Restarting…'
+    ? tr('Restarting…', '正在重启…')
     : status.phase === 'downloading'
-      ? 'Downloading…'
+      ? tr('Downloading…', '正在下载…')
       : status.phase === 'preparing'
-        ? 'Preparing…'
-        : 'Restart to update';
+        ? tr('Preparing…', '正在准备…')
+        : tr('Restart to update', '重启以更新');
   const summary = summarizeUpdateHighlights(status.readyHighlights);
 
   return (
@@ -154,9 +156,9 @@ export function DesktopUpdateButton({ rail = false }: { rail?: boolean }) {
           <Tooltip.Popup
             className="desktop-update-card"
             role="region"
-            aria-label={`Nod ${version} changes`}
+            aria-label={tr(`Nod ${version} changes`, `Nod ${version} 更新内容`)}
           >
-            <strong>Nod {version} is ready</strong>
+            <strong>{tr(`Nod ${version} is ready`, `Nod ${version} 已就绪`)}</strong>
             {summary.length > 0 ? (
               <ul className="desktop-update-card-list">
                 {summary.map((item) => (
@@ -164,17 +166,22 @@ export function DesktopUpdateButton({ rail = false }: { rail?: boolean }) {
                 ))}
               </ul>
             ) : (
-              <p>Nod will update when you quit, or click to restart now.</p>
+              <p>
+                {tr(
+                  'Nod will update when you quit, or click to restart now.',
+                  'Nod 将在退出时更新，也可点击立即重启更新。',
+                )}
+              </p>
             )}
             {failed && failed.key === activeKey && <p role="alert">{failed.message}</p>}
             <p className="desktop-update-card-foot">
-              Click to restart now ·{' '}
+              {tr('Click to restart now', '点击立即重启')} ·{' '}
               <a
                 href={`https://github.com/n8n-io/nod/releases/tag/nod-v${encodeURIComponent(version)}`}
                 target="_blank"
                 rel="noreferrer"
               >
-                Release notes
+                {tr('Release notes', '更新日志')}
               </a>
             </p>
           </Tooltip.Popup>

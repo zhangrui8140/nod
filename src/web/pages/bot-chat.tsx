@@ -3,6 +3,7 @@ import type { AppState, Artifact, Message, MessageHistoryPage } from '../../shar
 import { formatPanelActionMessage, type PanelAction } from '../../shared/panel-action';
 import { api, errorMessage } from '../lib/api';
 import { useArtifactDrawer } from '../components/artifact-context';
+import { useLanguage } from '../hooks/use-language';
 import { Button, Notice } from '../components/ui';
 import { ChatTop } from '../components/bots';
 import { ChatBot, type Bot } from '../lib/bots';
@@ -50,6 +51,7 @@ export function BotChat({
   requestedAttachment?: { id: string; artifact: Artifact };
   onAttachmentHandled?(id: string): void;
 }) {
+  const { tr } = useLanguage();
   const [page, setPage] = useState<MessageHistoryPage | null>(
     () => loadedPages.get(bot.id) ?? null,
   );
@@ -207,7 +209,12 @@ export function BotChat({
       <ChatTop bot={bot} toolsRef={setTools} />
       {inactiveSubscription && (
         <div style={{ padding: '8px 16px' }}>
-          <Notice>该订阅助手已到期或暂停，历史对话与工作台文件仍可查阅，续订后可继续交互。</Notice>
+          <Notice>
+            {tr(
+              'This subscribed assistant has expired or is paused. Historical messages and workbench artifacts remain readable; renew the subscription to continue chatting.',
+              '该订阅助手已到期或暂停，历史对话与工作台文件仍可查阅，续订后可继续交互。',
+            )}
+          </Notice>
         </div>
       )}
       {pendingAction && (
@@ -225,7 +232,12 @@ export function BotChat({
             fontSize: 13,
           }}
         >
-          <span>工作台请求执行：{pendingAction.title}</span>
+          <span>
+            {tr(
+              `Workbench requests action: ${pendingAction.title}`,
+              `工作台请求执行：${pendingAction.title}`,
+            )}
+          </span>
           <span style={{ display: 'flex', gap: 8 }}>
             <Button
               size="sm"
@@ -233,14 +245,14 @@ export function BotChat({
               disabled={actionBusy}
               onClick={() => setPendingAction(null)}
             >
-              取消
+              {tr('Cancel', '取消')}
             </Button>
             <Button
               size="sm"
               disabled={actionBusy}
               onClick={() => void dispatchPanelAction(pendingAction)}
             >
-              {actionBusy ? '提交中…' : '确认提交'}
+              {actionBusy ? tr('Submitting…', '提交中…') : tr('Confirm', '确认提交')}
             </Button>
           </span>
         </div>
@@ -264,7 +276,7 @@ export function BotChat({
         <div className="initial-loading">
           <Notice>{failure}</Notice>
           <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
-            Try again
+            {tr('Try again', '重试')}
           </Button>
         </div>
       )}
